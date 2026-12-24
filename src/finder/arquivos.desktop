@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bússola
+X-Pomar-Nome=arquivos
+GenericName=Gerenciador de arquivos
+Comment=Navegar por pastas em colunas, com prévia na barra de espaço
+Exec=/usr/local/bin/arquivos %U
+Icon=system-file-manager
+Categories=Qt;System;FileManager;
+MimeType=inode/directory;x-scheme-handler/trash;
+StartupWMClass=arquivos
