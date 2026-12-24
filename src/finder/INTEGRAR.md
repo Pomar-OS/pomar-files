@@ -1,4 +1,4 @@
-# Integrar: Celeiro comprime e expande como o Finder (zip, tar.*, 7z, rar)
+# Integrar: Arquivos comprime e expande como o Finder (zip, tar.*, 7z, rar)
 
 Mudanças em `scripts/remote/arquivos/finder/`:
 
@@ -8,7 +8,7 @@ Mudanças em `scripts/remote/arquivos/finder/`:
   oculta `.<nome>.*.expandindo` e o `.<nome>.zip.parcial` que o próprio trabalho criou, quando falha ou é parado).
 - `teste_arquivos.py`: 12 casos novos (72 no total).
 - `arquivos-expandir.desktop` (novo): o "Utilitário de Compactação" (NoDisplay), para abrir pacotes **fora** do
-  Celeiro (Mesa, downloads do Chrome) também expandindo ao lado em vez de abrir o Ark.
+  Arquivos (Mesa, downloads do Chrome) também expandindo ao lado em vez de abrir o Ark.
 
 Motores: zip e tar.gz/tgz/tar.xz/tar.bz2 pelo Python (sempre presente, sem pacote novo); 7z, rar e zip com AES pelo
 `7z` (7-Zip), se instalado. O Ark segue instalado e no "Abrir com".
@@ -23,13 +23,13 @@ install -Dm644 "$ARQ/finder/arquivos-expandir.desktop" /usr/local/share/applicat
 
 Pacote (75-macos.sh, linha `apt_i … xdotool zip qttranslations5-l10n`): acrescentar `7zip` (universe, ~2 MB, LGPL;
 expande .7z e zip com AES). Para .rar, também `7zip-rar` (multiverse, licença unRAR, só descompactar) — se o
-multiverse não estiver habilitado, fica sem: o Celeiro avisa em português e sugere "Abrir com ▸ Ark".
+multiverse não estiver habilitado, fica sem: os Arquivos avisam em português e sugere "Abrir com ▸ Ark".
 
 ```bash
 apt_i 7zip
 ```
 
-`70-usuario.sh`, junto dos outros `padrao` (o pacote abre no próprio Celeiro, como o Utilitário de Compactação
+`70-usuario.sh`, junto dos outros `padrao` (o pacote abre no próprio Arquivos, como o Utilitário de Compactação
 do Mac; o Ark continua em "Abrir com"):
 
 ```bash
@@ -48,12 +48,12 @@ no caso do progresso).
 ## 3. docs/DECISOES.md
 
 ```
-| 2026-12-24 | Celeiro expande e comprime sozinho (zip/tar pelo Python, 7z/rar pelo 7-Zip); Ark só em "Abrir com" | Como o Finder e o Utilitário de Compactação: sem janela do Ark, resultado ao lado e selecionado |
+| 2026-12-24 | Arquivos expande e comprime sozinho (zip/tar pelo Python, 7z/rar pelo 7-Zip); Ark só em "Abrir com" | Como o Finder e o Utilitário de Compactação: sem janela do Ark, resultado ao lado e selecionado |
 | 2026-12-24 | Expansão numa pasta oculta temporária na mesma pasta, renomeada no fim | Nada pela metade aparece; um item no topo sai direto, vários vão para "nome"; conflito vira "nome 2" |
 | 2026-12-24 | Senha de zip pedida numa folha e passada ao 7z pela entrada padrão | Nunca em log, disco ou na linha de comando (`ps`) |
 ```
 
-## 4. scripts/publicar/apps.py (página do Celeiro)
+## 4. scripts/publicar/apps.py (página dos Arquivos)
 
 Em `itens`, trocar o 3º item e acrescentar dois depois dele:
 
@@ -73,8 +73,8 @@ Em `itens_en`:
 
 Sem atalhos novos (abrir = ⌘↓/⌘O, já na página). EQUIVALENCIAS: o Utilitário de Compactação do Mac:
 
-- pt: `| Utilitário de Compactação | O próprio Celeiro: abrir um zip/tar/7z expande ao lado; Comprimir no clique direito (o Ark fica em "Abrir com") | sim |`
-- en: `| Archive Utility | Celeiro itself: opening a zip/tar/7z expands it in place; Compress on right-click (Ark stays in "Open With") | yes |`
+- pt: `| Utilitário de Compactação | O próprio Arquivos: abrir um zip/tar/7z expande ao lado; Comprimir no clique direito (o Ark fica em "Abrir com") | sim |`
+- en: `| Archive Utility | Files itself: opening a zip/tar/7z expands it in place; Compress on right-click (Ark stays in "Open With") | yes |`
 
 ## 5. Marca
 

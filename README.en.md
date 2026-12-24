@@ -1,12 +1,12 @@
 [🇧🇷 Português](README.md) · 🇺🇸 English
 
-# Pomar Barn
+# Pomar Files
 
 The file manager: sidebar, icon, list and column views, Quick Look with the space bar, Trash with Put Back and network servers.
 
-Part of **[Pomar OS](https://github.com/Pomar-OS/pomar-os)**, which brings the Mac way of working to any computer running Ubuntu 24.04, especially old Macs. Development happens in `pomar-os`; this repository is a copy synced on every release, for anyone who wants to study or reuse just this program. The interface is in Brazilian Portuguese (in Pomar OS this app is called **Celeiro**).
+Part of **[Pomar OS](https://github.com/Pomar-OS/pomar-os)**, which brings the Mac way of working to any computer running Ubuntu 24.04, especially old Macs. Development happens in `pomar-os`; this repository is a copy synced on every release, for anyone who wants to study or reuse just this program. The interface is in Brazilian Portuguese (in Pomar OS this app is called **Arquivos**).
 
-![Barn](https://raw.githubusercontent.com/Pomar-OS/pomar-os/main/docs/imagens/celeiro-colunas.webp)
+![Files](https://raw.githubusercontent.com/Pomar-OS/pomar-os/main/docs/imagens/arquivos-colunas.webp)
 
 ## What it does
 

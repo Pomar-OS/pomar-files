@@ -1,12 +1,12 @@
 🇧🇷 Português · [🇺🇸 English](README.en.md)
 
-# Pomar Celeiro
+# Pomar Arquivos
 
 O gerenciador de arquivos: barra lateral, ícones, lista e colunas, prévia rápida com espaço, Lixeira com Pôr de Volta e servidores de rede.
 
 Faz parte do **[Pomar OS](https://github.com/Pomar-OS/pomar-os)**, que dá o jeito do Mac a qualquer computador com Ubuntu 24.04, principalmente aos Macs antigos. O desenvolvimento acontece no `pomar-os`; este repositório é uma cópia sincronizada a cada versão, para quem quer estudar ou reaproveitar só este programa.
 
-![Celeiro](https://raw.githubusercontent.com/Pomar-OS/pomar-os/main/docs/imagens/celeiro-colunas.webp)
+![Arquivos](https://raw.githubusercontent.com/Pomar-OS/pomar-os/main/docs/imagens/arquivos-colunas.webp)
 
 ## O que faz
 

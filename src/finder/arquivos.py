@@ -53,7 +53,7 @@ def pasta(local):
 
 
 def _carregar_servidores():
-    """Conectar ao Servidor e Rede vêm do macbook-servidores; sem ele, o Arquivos segue sem essas partes."""
+    """Conectar ao Servidor e Rede vêm do macbook-servidores; sem ele, o app Arquivos segue sem essas partes."""
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
     aqui = os.path.dirname(os.path.abspath(__file__))
@@ -223,7 +223,7 @@ def criar_atalhos(caminhos):
 
 
 # ---------------------------------------------------------------- pacotes: comprimir e expandir, como o Finder
-# O Celeiro faz o papel do Utilitário de Compactação do Mac, sem janela própria: "Comprimir" cria um .zip ao lado
+# O app Arquivos faz o papel do Utilitário de Compactação do Mac, sem janela própria: "Comprimir" cria um .zip ao lado
 # dos itens e abrir um pacote o expande ao lado dele. Motores invisíveis: zip e tar pelo próprio Python (sempre
 # presente); 7z, rar e zip com AES pelo 7-Zip (`7z`), se instalado. O Ark continua só no "Abrir com".
 # Tudo roda numa thread (a janela não trava); trabalhos demorados mostram o progresso no rodapé da janela.
@@ -238,7 +238,7 @@ os.umask(UMASK)
 
 
 def extensao_pacote(c):
-    """'.tar.gz', '.zip'… ou '' se o nome não é de um pacote que o Celeiro expande."""
+    """'.tar.gz', '.zip'… ou '' se o nome não é de um pacote que o app Arquivos expande."""
     n = os.path.basename(c).lower()
     return next((e for e in EXT_PACOTE if n.endswith(e) and len(n) > len(e)), '')
 
@@ -796,7 +796,7 @@ class LinhaTarefa(QWidget):
 
 
 class Progresso(QWidget):
-    """Lista dos trabalhos em andamento: no rodapé de uma janela do Celeiro ou, sem janela (Mesa, linha de
+    """Lista dos trabalhos em andamento: no rodapé de uma janela do app Arquivos ou, sem janela (Mesa, linha de
     comando), numa janelinha própria como a do Utilitário de Compactação do Mac."""
     solta = None
 
@@ -2914,7 +2914,7 @@ def menu_cli(x, y, caminhos, delegar=()):
 
 def expandir_cli(caminhos):
     """`arquivos --expandir pacote…`: o Utilitário de Compactação do Mac (o padrão para abrir zip, tar.gz, 7z…
-    fora do Celeiro, como na Mesa ou nos downloads do navegador). Só a janelinha de progresso, se demorar."""
+    fora do app Arquivos, como na Mesa ou nos downloads do navegador). Só a janelinha de progresso, se demorar."""
     app = QApplication.instance()
     app.setQuitOnLastWindowClosed(False)
     cs = [QUrl(c).toLocalFile() if c.startswith('file:') else os.path.abspath(os.path.expanduser(c)) for c in caminhos]
