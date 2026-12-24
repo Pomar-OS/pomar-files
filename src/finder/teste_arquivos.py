@@ -904,6 +904,11 @@ def _():
     assert (g.width(), g.height()) == (20, 40), (g.width(), g.height())
     achar(menu_em(j, AREA + '/foto.png'), 'Ações Rápidas', 'Criar PDF').trigger()
     assert existe('foto.pdf') and open(AREA + '/foto.pdf', 'rb').read(4) == b'%PDF'
+    # Serviços ▸ Definir Imagem como Plano de Fundo (como o "Definir Imagem da Mesa" do Finder)
+    m = menu_em(j, AREA + '/foto.png')
+    assert T(m)[-1] == ['Serviços', ['Definir Imagem como Plano de Fundo', '—', 'Mostrar no Dolphin']], T(m)[-1]
+    achar(m, 'Serviços', 'Definir Imagem como Plano de Fundo').trigger()
+    assert ('macbook-fundo', 'aplicar', AREA + '/foto.png') in chamadas, chamadas
 
 
 @caso('Lixeira: menu do item (Colocar de Volta…) e do vazio (Esvaziar Lixeira)')
@@ -994,6 +999,306 @@ def _():
     assert mostrados[0][1] == MENU_ARQUIVO, mostrados[0][1]
     assert saida.getvalue() == f'renomear\t{AREA}/relatório.txt\n', repr(saida.getvalue())
     assert arq.menu_cli(1, 1, ['/nao/existe']) == 2
+
+# ------------------------------------------------------------------ pacotes (zip, tar, 7z): como o Finder
+
+import tarfile  # noqa: E402
+import subprocess  # noqa: E402
+SENHA = 'Sésamo-7319'
+
+
+def fazer_zip(nome, itens, pasta=None):
+    """itens: {nome dentro do zip: conteúdo (str) ou None para pasta}"""
+    c = os.path.join(pasta or AREA, nome)
+    with zipfile.ZipFile(c, 'w', zipfile.ZIP_DEFLATED) as z:
+        for n, t in itens.items():
+            z.writestr(n, '' if t is None else t)
+    return c
+
+
+def sem_temporarios(pasta=None):
+    resto = [x for x in os.listdir(pasta or AREA) if x.endswith(('.expandindo', '.parcial'))]
+    assert not resto, f'sobrou temporário: {resto}'
+
+
+def expandiu(j, alvo, s=10):
+    assert ate(lambda: os.path.exists(alvo) and not arq.TRABALHOS, s), f'não expandiu em {alvo}: {sorted(os.listdir(AREA))} {avisos}'
+    assert ate(lambda: j.selecao() == [alvo], 8), f'resultado não ficou selecionado: {j.selecao()}'
+    sem_temporarios(os.path.dirname(alvo))
+
+
+@caso('Comprimir: "nome.zip", "Arquivo.zip" e "Arquivo 2.zip"; o zip novo fica selecionado com o nome em edição')
+def _():
+    j = janela(1)
+    j.marcar(AREA + '/Projetos')
+    esperar(200)
+    j.comprimir()
+    assert ate(lambda: existe('Projetos.zip') and not arq.TRABALHOS, 10), 'zip não criado'
+    with zipfile.ZipFile(AREA + '/Projetos.zip') as z:
+        assert sorted(z.namelist()) == ['Projetos/2025/', 'Projetos/plano.md'], z.namelist()
+        assert z.read('Projetos/plano.md') == b'# plano\n'
+    assert ate(lambda: editor() is not None, 4), 'o nome do zip não ficou editável'
+    assert editor().selectedText() == 'Projetos', f'selecionou {editor().selectedText()!r}'
+    tecla(Qt.Key_Escape)
+    for esperado in ('Arquivo.zip', 'Arquivo 2.zip'):
+        j.selecionar([AREA + '/notas.txt', AREA + '/relatório.txt'])
+        esperar(200)
+        j.comprimir()
+        assert ate(lambda: existe(esperado) and not arq.TRABALHOS, 10), f'{esperado} não criado: {os.listdir(AREA)}'
+        tecla(Qt.Key_Escape)
+    with zipfile.ZipFile(AREA + '/Arquivo 2.zip') as z:
+        assert sorted(z.namelist()) == ['notas.txt', 'relatório.txt'], z.namelist()
+    sem_temporarios()
+
+
+@caso('Abrir um .zip (Cmd+O / clique duplo) expande ao lado na pasta "nome", sem abrir o Ark; resultado selecionado')
+def _():
+    fazer_zip('Fotos de Férias.zip', {'a.txt': 'A', 'sub/b.txt': 'B', '__MACOSX/._a.txt': 'lixo', 'sub/.DS_Store': 'x'})
+    j = janela(1)
+    j.marcar(AREA + '/Fotos de Férias.zip')
+    esperar(200)
+    tecla(Qt.Key_O, Qt.ControlModifier)
+    alvo = AREA + '/Fotos de Férias'
+    expandiu(j, alvo)
+    assert sorted(os.listdir(alvo)) == ['a.txt', 'sub'], os.listdir(alvo)
+    assert os.listdir(alvo + '/sub') == ['b.txt'] and open(alvo + '/sub/b.txt').read() == 'B'
+    assert not [c for c in chamadas if c[0] in ('kioclient5', 'ark', 'gio')], f'chamou programa externo: {chamadas}'
+    assert oct(os.stat(alvo).st_mode & 0o777) != oct(0o700), 'pasta ficou com a permissão do temporário'
+    # abrir de novo: "Fotos de Férias 2"
+    j.marcar(AREA + '/Fotos de Férias.zip')
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/Fotos de Férias 2')
+
+
+@caso('Expandir: um único item no topo sai direto; nome em uso vira "nome 2" (pasta) e "nome 2.ext" (arquivo)')
+def _():
+    fazer_zip('Projetos.zip', {'Projetos/': None, 'Projetos/novo.md': 'n'})
+    fazer_zip('notas.zip', {'notas.txt': 'de dentro'})
+    j = janela(1)
+    j.marcar(AREA + '/Projetos.zip')
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/Projetos 2')
+    assert os.listdir(AREA + '/Projetos 2') == ['novo.md']
+    assert os.listdir(AREA + '/Projetos') != ['novo.md'], 'mexeu na pasta que já existia'
+    j.marcar(AREA + '/notas.zip')
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/notas 2.txt')
+    assert open(AREA + '/notas 2.txt').read() == 'de dentro' and open(AREA + '/notas.txt').read() == 'notas\n'
+
+
+@caso('Expandir .tar.gz, .tgz, .tar.xz e .tar.bz2')
+def _():
+    j = janela(1)
+    for ext, modo in (('.tar.gz', 'w:gz'), ('.tgz', 'w:gz'), ('.tar.xz', 'w:xz'), ('.tar.bz2', 'w:bz2')):
+        c = AREA + '/pacote' + ext
+        with tarfile.open(c, modo) as t:
+            t.add(AREA + '/Projetos', 'Projetos')
+            t.add(AREA + '/notas.txt', 'notas.txt')
+        assert ate(lambda: j.modelo.index(c).isValid(), 4), f'{c} não apareceu'
+        j.marcar(c)
+        esperar(300)
+        j.abrir()
+        alvo = arq.nome_sem_conflito(AREA, 'pacote')
+        expandiu(j, alvo)
+        assert sorted(os.listdir(alvo)) == ['Projetos', 'notas.txt'], (ext, os.listdir(alvo))
+        assert open(alvo + '/Projetos/plano.md').read() == '# plano\n', ext
+
+
+@caso('Expandir não deixa nada sair da pasta (../, caminho absoluto, link para fora)')
+def _():
+    fazer_zip('mau.zip', {'../../fora.txt': 'x', '/abs.txt': 'y', 'ok.txt': 'z'})
+    c = AREA + '/mau.tar.gz'
+    with tarfile.open(c, 'w:gz') as t:
+        for nome in ('../fora2.txt', 'bom.txt'):
+            i = tarfile.TarInfo(nome)
+            i.size = 1
+            t.addfile(i, io.BytesIO(b'1'))
+        i = tarfile.TarInfo('link')
+        i.type, i.linkname = tarfile.SYMTYPE, '/etc/passwd'
+        t.addfile(i)
+    j = janela(1)
+    j.marcar(AREA + '/mau.zip')
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/mau')
+    assert sorted(os.listdir(AREA + '/mau')) == ['abs.txt', 'fora.txt', 'ok.txt'], os.listdir(AREA + '/mau')
+    j.marcar(c)
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/bom.txt')
+    for fora in (BASE + '/fora.txt', BASE + '/fora2.txt', AREA + '/fora2.txt', os.path.dirname(BASE) + '/fora.txt'):
+        assert not os.path.exists(fora), f'escapou: {fora}'
+
+
+def zip_com_senha(nome):
+    c = AREA + '/' + nome
+    with open(AREA + '/segredo.txt', 'w') as f:
+        f.write('conteúdo secreto\n')
+    if shutil.which('zip'):
+        subprocess.run(['zip', '-q', '-j', '-P', SENHA, c, AREA + '/segredo.txt'], check=True)
+    else:
+        subprocess.run(['7z', 'a', '-bso0', '-p' + SENHA, '-mem=ZipCrypto', c, AREA + '/segredo.txt'], check=True)
+    os.remove(AREA + '/segredo.txt')
+    return c
+
+
+@caso('Zip com senha: a folha pede a senha, senha errada pede de novo, Cancelar não cria nada; a senha não fica em lugar nenhum')
+def _():
+    if not (shutil.which('zip') or shutil.which('7z')):
+        return
+    c = zip_com_senha('Cofre.zip')
+    pedidos, respostas = [], ['errada', SENHA]
+    velho = arq.pedir_senha
+    arq.pedir_senha = lambda pai, p, errada=False: pedidos.append((pai, p, errada)) or (respostas.pop(0) if respostas else None)
+    saida = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(saida):
+            j = janela(1)
+            j.marcar(c)
+            esperar(200)
+            j.abrir()
+            expandiu(j, AREA + '/segredo.txt')
+            assert [(p[0] is j, p[2]) for p in pedidos] == [(True, False), (True, True)], pedidos
+            assert open(AREA + '/segredo.txt').read() == 'conteúdo secreto\n'
+            # cancelar a folha: nada é criado
+            pedidos.clear()
+            os.remove(AREA + '/segredo.txt')
+            j.marcar(c)
+            esperar(200)
+            j.abrir()
+            assert ate(lambda: pedidos and not arq.TRABALHOS, 8), 'não pediu a senha'
+            esperar(300)
+            assert not existe('segredo.txt') and not existe('Cofre'), sorted(os.listdir(AREA))
+            sem_temporarios()
+    finally:
+        arq.pedir_senha = velho
+    assert SENHA not in saida.getvalue(), 'a senha apareceu na saída'
+    for raiz, _, arqs in os.walk(BASE):
+        for a in arqs:
+            f = os.path.join(raiz, a)
+            if f != c and os.path.isfile(f):
+                with open(f, 'rb') as x:
+                    assert SENHA.encode() not in x.read(), f'a senha ficou gravada em {f}'
+    f = arq.FolhaSenha(None, c, True)
+    assert f.campo.echoMode() == QLineEdit.Password and 'incorreta' in f.aviso.text(), f.aviso.text()
+    assert '“Cofre.zip” está protegido por senha.' in [w.text() for w in f.findChildren(arq.QLabel)]
+    f.deleteLater()
+
+
+@caso('Pacote danificado ou formato sem motor: aviso em português claro, sem temporário sobrando')
+def _():
+    with open(AREA + '/ruim.zip', 'wb') as f:
+        f.write(b'PK\x03\x04' + os.urandom(300))
+    with open(AREA + '/ruim.tar.gz', 'wb') as f:
+        f.write(b'\x1f\x8b' + os.urandom(300))
+    with open(AREA + '/coisa.7z', 'wb') as f:
+        f.write(b"7z\xbc\xaf'\x1c" + os.urandom(300))
+    j = janela(1)
+    for nome in ('ruim.zip', 'ruim.tar.gz'):
+        avisos.clear()
+        j.marcar(AREA + '/' + nome)
+        esperar(200)
+        j.abrir()
+        assert ate(lambda: avisos and not arq.TRABALHOS, 8), f'sem aviso para {nome}'
+        assert avisos[-1] == f'Não foi possível expandir “{nome}”: o arquivo está danificado ou incompleto.', avisos
+        sem_temporarios()
+    velho = arq.motor_7z
+    arq.motor_7z = lambda: None
+    try:
+        avisos.clear()
+        j.marcar(AREA + '/coisa.7z')
+        esperar(200)
+        j.abrir()
+        assert ate(lambda: avisos and not arq.TRABALHOS, 8), 'sem aviso para .7z'
+        assert '7-Zip precisa estar instalado' in avisos[-1] and 'Ark' in avisos[-1], avisos
+        sem_temporarios()
+    finally:
+        arq.motor_7z = velho
+    assert not existe('ruim') and not existe('coisa'), sorted(os.listdir(AREA))
+
+
+@caso('Expandir .7z (se o 7-Zip está instalado)')
+def _():
+    if not arq.motor_7z():
+        return
+    subprocess.run([arq.motor_7z(), 'a', '-bso0', AREA + '/fotos.7z', AREA + '/Projetos', AREA + '/notas.txt'], check=True)
+    j = janela(1)
+    j.marcar(AREA + '/fotos.7z')
+    esperar(200)
+    j.abrir()
+    expandiu(j, AREA + '/fotos')
+    assert sorted(os.listdir(AREA + '/fotos')) == ['Projetos', 'notas.txt'], os.listdir(AREA + '/fotos')
+
+
+@caso('Trabalho demorado: progresso no rodapé com Parar; parar não deixa parcial nem zip')
+def _():
+    with open(AREA + '/grande.bin', 'wb') as f:
+        for _ in range(48):
+            f.write(os.urandom(1 << 20))
+    velho = arq.ATRASO_PROGRESSO
+    arq.ATRASO_PROGRESSO = 30
+    try:
+        j = janela(1)
+        j.marcar(AREA + '/grande.bin')
+        esperar(200)
+        j.comprimir()
+        assert ate(lambda: j.tarefas.isVisible() and j.tarefas.linhas, 5), 'progresso não apareceu'
+        linha = next(iter(j.tarefas.linhas.values()))
+        assert linha.rotulo.text() == 'Comprimindo “grande.bin”', linha.rotulo.text()
+        assert ate(lambda: linha.barra.maximum() == 100 and linha.barra.value() > 0, 8), 'barra não andou'
+        linha.parar.click()
+        assert ate(lambda: not arq.TRABALHOS, 8), 'não parou'
+        esperar(300)
+        assert not j.tarefas.isVisible(), 'progresso continuou visível'
+        assert not existe('grande.bin.zip'), 'zip ficou'
+        sem_temporarios()
+        assert not avisos, avisos
+    finally:
+        arq.ATRASO_PROGRESSO = velho
+
+
+@caso('Visualização Rápida de um pacote: lista do conteúdo com nomes e tamanhos')
+def _():
+    fazer_zip('lista.zip', {'Pasta/': None, 'Pasta/a.txt': 'x' * 2000, 'Pasta/sub/b.png': 'y', '__MACOSX/._a': 'z'})
+    j = janela(1)
+    j.marcar(AREA + '/lista.zip')
+    esperar(200)
+    tecla(Qt.Key_Space, alvo=j.visao())
+    co = j.olhada.conteudo
+    assert ate(lambda: j.olhada.isVisible() and co.currentWidget() is co.pacote, 3), 'não mostrou a lista'
+    raiz = co.pacote_lista.topLevelItem(0)
+    assert co.pacote_lista.topLevelItemCount() == 1 and raiz.text(0) == 'Pasta' and raiz.isExpanded(), raiz.text(0)
+    filhos = sorted((raiz.child(k).text(0), raiz.child(k).text(1)) for k in range(raiz.childCount()))
+    assert filhos[0][0] == 'a.txt' and filhos[0][1].startswith('2') and filhos[1] == ('sub', '—'), filhos
+    assert '3 itens' in co.pacote_nome.text(), co.pacote_nome.text()   # Pasta/, a.txt, b.png (sem o __MACOSX)
+    tecla(Qt.Key_Space, alvo=j.olhada)
+
+
+@caso('Menu de arquivo num .zip: "Abrir" expande e "Abrir com" continua lá (Ark)')
+def _():
+    fazer_zip('menu.zip', {'x.txt': '1', 'y.txt': '2'})
+    j = janela(1)
+    assert ate(lambda: j.modelo.index(AREA + '/menu.zip').isValid(), 3)
+    esperar(300)
+    m = menu_em(j, AREA + '/menu.zip')
+    assert T(m)[:2] == ['Abrir', ['Abrir com', ['Kate (padrão)', '—', 'Vim', '—', 'Outro…']]], T(m)[:2]
+    achar(m, 'Abrir').trigger()
+    expandiu(j, AREA + '/menu')
+
+
+@caso('Linha de comando --expandir (Mesa, navegador): expande ao lado e termina')
+def _():
+    fazer_zip('baixado.zip', {'um.txt': '1', 'dois.txt': '2'})
+    app.setQuitOnLastWindowClosed(True)
+    try:
+        assert arq.expandir_cli([AREA + '/baixado.zip']) == 0
+    finally:
+        app.setQuitOnLastWindowClosed(True)
+    assert sorted(os.listdir(AREA + '/baixado')) == ['dois.txt', 'um.txt'], sorted(os.listdir(AREA))
+    assert arq.expandir_cli([AREA + '/notas.txt']) == 2
 
 
 # ------------------------------------------------------------------ execução

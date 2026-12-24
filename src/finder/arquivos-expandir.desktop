@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Utilitário de Compactação
+GenericName=Expandir arquivos compactados
+Comment=Expande zip, tar.gz, tar.xz, tar.bz2, 7z e rar ao lado do arquivo, como no Mac
+Exec=/usr/local/bin/arquivos --expandir %F
+Icon=package-x-generic
+NoDisplay=true
+Terminal=false
+MimeType=application/zip;application/x-zip-compressed;application/gzip;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-tar;application/x-7z-compressed;application/vnd.rar;application/x-rar;
+StartupNotify=false

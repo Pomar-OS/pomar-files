@@ -12,7 +12,9 @@ Part of **[Pomar OS](https://github.com/Pomar-OS/pomar-os)**, which brings the M
 
 - Icon, list and column views (⌘1, ⌘2, ⌘3), with photo and video thumbnails
 - Quick Look with the space bar (images, PDF, text, audio and video); the arrow keys move to the next file
-- New Folder (⌘⇧N) opens straight into renaming; Duplicate (⌘D); Compress; Go to Folder (⌘⇧G); Undo (⌘Z)
+- New Folder (⌘⇧N) opens straight into renaming; Duplicate (⌘D); Go to Folder (⌘⇧G); Undo (⌘Z)
+- Compress makes "name.zip" (or "Archive.zip") next to the items, ready to rename; opening a zip, tar.gz, tar.xz, 7z or rar expands it in place, without opening another app
+- Long jobs show their progress in the status bar, with a stop button; password-protected zips ask in a sheet; Quick Look on an archive lists its contents
 - Copy and paste; ⌘⌥V moves; the status bar shows the item count and free space
 - Right-click menus just like macOS: file, folder, multiple items, empty area, Trash, sidebar, disks and servers
 - Network in the sidebar and Connect to Server (⌘K); ⏏ ejects disks and disconnects servers

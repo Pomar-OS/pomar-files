@@ -5,14 +5,18 @@ Copiar, mover, lixeira e propriedades são feitos pelo KDE (kioclient5), que já
 trata progresso, conflitos e erros. Este programa nunca apaga em definitivo.
 """
 import html
+import lzma
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 import traceback
 import zipfile
+import zlib
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -22,19 +26,19 @@ except ImportError:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'comum'))
     import marca
 from PyQt5.QtCore import (QDir, QEvent, QFileInfo, QLocale, QMimeData, QMimeDatabase,
-                          QObject, QPoint, QProcess, QRunnable, QSettings, QSize, QStandardPaths,
+                          QObject, QPoint, QPointF, QProcess, QRectF, QRunnable, QSettings, QSize, QStandardPaths,
                           QMarginsF, QSizeF, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Q_CLASSINFO, pyqtSignal, pyqtSlot)
 from PyQt5.QtDBus import QDBusAbstractAdaptor, QDBusConnection
 from PyQt5.QtGui import (QColor, QIcon, QImage, QImageReader, QKeySequence, QPageSize, QPainter, QPdfWriter, QPen,
                          QPixmap, QTransform)
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 from PyQt5.QtMultimediaWidgets import QVideoWidget
-from PyQt5.QtWidgets import (QAbstractItemView, QAction, QActionGroup, QApplication, QColumnView, QFileIconProvider,
+from PyQt5.QtWidgets import (QAbstractButton, QAbstractItemView, QAction, QActionGroup, QApplication, QColumnView, QFileIconProvider,
                              QFileSystemModel, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                              QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSlider,
                              QSplitter, QStackedWidget, QStyledItemDelegate, QToolBar, QTreeView, QVBoxLayout, QWidget,
                              QHBoxLayout, QInputDialog, QPushButton, QDialog, QFormLayout, QCheckBox,
-                             QDialogButtonBox)
+                             QDialogButtonBox, QProgressBar, QTreeWidget, QTreeWidgetItem, QHeaderView)
 
 MIMES = QMimeDatabase()
 LOCAL = QLocale()
@@ -218,58 +222,636 @@ def criar_atalhos(caminhos):
     return novos
 
 
-TRABALHOS = []  # compressões em andamento (a linha de comando espera por elas)
+# ---------------------------------------------------------------- pacotes: comprimir e expandir, como o Finder
+# O Celeiro faz o papel do Utilitário de Compactação do Mac, sem janela própria: "Comprimir" cria um .zip ao lado
+# dos itens e abrir um pacote o expande ao lado dele. Motores invisíveis: zip e tar pelo próprio Python (sempre
+# presente); 7z, rar e zip com AES pelo 7-Zip (`7z`), se instalado. O Ark continua só no "Abrir com".
+# Tudo roda numa thread (a janela não trava); trabalhos demorados mostram o progresso no rodapé da janela.
+
+TRABALHOS = []  # trabalhos em andamento (a linha de comando espera por eles)
+ATRASO_PROGRESSO = 600  # ms: trabalhos mais rápidos que isso não mostram progresso nenhum
+EXT_TAR = ('.tar.gz', '.tgz', '.tar.xz', '.txz', '.tar.bz2', '.tbz2', '.tbz', '.tar')
+EXT_PACOTE = EXT_TAR + ('.zip', '.7z', '.rar')
+IGNORAR = {'__MACOSX', '.DS_Store'}  # resíduos que o Mac põe nos zips
+UMASK = os.umask(0o022)
+os.umask(UMASK)
 
 
-class Compactar(QThread):
-    pronto = pyqtSignal(str, str)  # alvo, erro
+def extensao_pacote(c):
+    """'.tar.gz', '.zip'… ou '' se o nome não é de um pacote que o Celeiro expande."""
+    n = os.path.basename(c).lower()
+    return next((e for e in EXT_PACOTE if n.endswith(e) and len(n) > len(e)), '')
+
+
+def eh_pacote(c):
+    return bool(extensao_pacote(c)) and os.path.isfile(c)
+
+
+def nome_base_pacote(c):
+    n, e = os.path.basename(c), extensao_pacote(c)
+    return n[:-len(e)] if e else n
+
+
+def motor_7z():
+    return next((w for w in (shutil.which(x) for x in ('7z', '7zz', '7za')) if w), None)
+
+
+def _seguro(nome):
+    """Partes de um caminho de dentro do pacote sem '..' nem raiz: nada sai da pasta de destino."""
+    return [p for p in nome.replace('\\', '/').split('/') if p not in ('', '.', '..')]
+
+
+def _nome_zip(zi):
+    """Nomes de zips feitos no Windows (sem a marca de UTF-8) vêm em cp437 pelo Python: tenta UTF-8, depois cp850."""
+    if zi.flag_bits & 0x800:
+        return zi.filename
+    try:
+        b = zi.filename.encode('cp437')
+    except UnicodeEncodeError:
+        return zi.filename
+    for cod in ('utf-8', 'cp850'):
+        try:
+            return b.decode(cod)
+        except UnicodeDecodeError:
+            pass
+    return zi.filename
+
+
+def texto_erro_disco(e):
+    """OSError em português claro."""
+    import errno
+    return {errno.ENOSPC: 'não há espaço suficiente no disco.',
+            errno.EDQUOT: 'não há espaço suficiente no disco.',
+            errno.EACCES: 'você não tem permissão para gravar nesta pasta.',
+            errno.EPERM: 'você não tem permissão para gravar nesta pasta.',
+            errno.EROFS: 'o disco é somente para leitura.',
+            errno.ENAMETOOLONG: 'há um nome longo demais para este disco.',
+            errno.ENOENT: 'o arquivo não foi encontrado.'}.get(e.errno, (e.strerror or str(e)).rstrip('.') + '.')
+
+
+DANIFICADO = 'o arquivo está danificado ou incompleto.'
+
+
+class ErroPacote(Exception):
+    """codigo: 'senha' (pedir), 'senha-errada', 'motor' (falta o 7-Zip), 'cancelado' ou '' (texto pronto)."""
+
+    def __init__(self, texto, codigo=''):
+        super().__init__(texto)
+        self.texto, self.codigo = texto, codigo
+
+
+class Tarefa(QThread):
+    """Um trabalho em segundo plano. Ao terminar, `resultado` = (caminho, erro em português, código)."""
+    progresso = pyqtSignal(int)  # 0–100, ou -1 sem estimativa
+
+    def __init__(self, titulo):
+        super().__init__()
+        self.titulo, self.parar, self._ultimo, self.resultado = titulo, False, -2, ('', '', '')
+
+    def cancelar(self):
+        self.parar = True
+
+    def conferir(self):
+        if self.parar:
+            raise ErroPacote('', 'cancelado')
+
+    def avancar(self, feito, total):
+        p = min(100, int(feito * 100 / total)) if total > 0 else -1
+        if p != self._ultimo:
+            self._ultimo = p
+            self.progresso.emit(p)
+
+
+class Compactar(Tarefa):
+    """Comprime em zip (deflate), escrevendo num ".nome.zip.parcial" que só vira o .zip no fim."""
 
     def __init__(self, caminhos, alvo):
-        super().__init__()
+        super().__init__(f'Comprimindo “{os.path.basename(caminhos[0])}”' if len(caminhos) == 1
+                         else f'Comprimindo {len(caminhos)} itens')
         self.caminhos, self.alvo = caminhos, alvo
 
-    def run(self):
-        d = os.path.dirname(self.alvo)
-        tmp = os.path.join(d, f'.{os.path.basename(self.alvo)}.parcial')
+    def _itens(self):
         base = os.path.dirname(self.caminhos[0])
+        r = []
+        for c in self.caminhos:
+            if os.path.isdir(c) and not os.path.islink(c):
+                for pasta_, subs, arqs in os.walk(c):  # não segue links de pasta (evita laços)
+                    if not subs and not arqs:
+                        r.append((pasta_, os.path.relpath(pasta_, base), True))
+                    for a in arqs:
+                        f = os.path.join(pasta_, a)
+                        if os.path.isfile(f):
+                            r.append((f, os.path.relpath(f, base), False))
+            elif os.path.isfile(c):
+                r.append((c, os.path.relpath(c, base) if c.startswith(base + '/') else os.path.basename(c), False))
+        return r
+
+    def run(self):
+        tmp = os.path.join(os.path.dirname(self.alvo), f'.{os.path.basename(self.alvo)}.parcial')
         try:
-            with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
-                for c in self.caminhos:
-                    if os.path.isdir(c) and not os.path.islink(c):
-                        for pasta_, subs, arqs in os.walk(c):  # não segue links de pasta (evita laços)
-                            if not subs and not arqs:
-                                z.write(pasta_, os.path.relpath(pasta_, base))
-                            for a in arqs:
-                                f = os.path.join(pasta_, a)
-                                if os.path.isfile(f):
-                                    z.write(f, os.path.relpath(f, base))
-                    elif os.path.isfile(c):
-                        z.write(c, os.path.relpath(c, base) if c.startswith(base + '/') else os.path.basename(c))
+            itens = self._itens()
+            total = sum(os.path.getsize(f) for f, _, d in itens if not d) or 1
+            feito = 0
+            with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                for f, arco, eh_dir in itens:
+                    self.conferir()
+                    if eh_dir:
+                        z.write(f, arco)
+                        continue
+                    zi = zipfile.ZipInfo.from_file(f, arco)
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    with open(f, 'rb') as src, z.open(zi, 'w', force_zip64=zi.file_size > 0x7fffffff) as dst:
+                        while True:
+                            bloco = src.read(1 << 20)
+                            if not bloco:
+                                break
+                            dst.write(bloco)
+                            feito += len(bloco)
+                            self.avancar(feito, total)
+                            self.conferir()
             os.replace(tmp, self.alvo)
-            self.pronto.emit(self.alvo, '')
-        except (OSError, zipfile.BadZipFile) as e:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            self.pronto.emit('', getattr(e, 'strerror', None) or str(e))
+            self.resultado = (self.alvo, '', '')
+        except ErroPacote as e:
+            self.resultado = ('', e.texto, e.codigo)
+        except OSError as e:
+            self.resultado = ('', texto_erro_disco(e), '')
+        except (zipfile.BadZipFile, ValueError) as e:
+            self.resultado = ('', str(e), '')
+        if not self.resultado[0] and os.path.exists(tmp):
+            os.remove(tmp)  # o parcial é nosso (nunca um arquivo do usuário)
 
 
-def comprimir(caminhos, pronto=None):
-    """Comprime em "nome.zip" (ou "Arquivo.zip" para vários) na mesma pasta, em segundo plano."""
+class Expandir(Tarefa):
+    """Expande um pacote ao lado dele, como o Mac: um único item no topo sai direto ("nome" ou "nome 2" se
+    já existe); vários vão para a pasta "nome do pacote". Trabalha numa pasta oculta temporária na mesma pasta,
+    que vira o resultado no fim (nada pela metade aparece). A senha fica só na memória, nunca em log nem disco."""
+
+    def __init__(self, pacote, senha=None):
+        super().__init__(f'Expandindo “{os.path.basename(pacote)}”')
+        self.pacote, self.senha = pacote, senha
+
+    def run(self):
+        d = os.path.dirname(self.pacote)
+        try:
+            tmp = tempfile.mkdtemp(prefix='.' + nome_base_pacote(self.pacote)[:40] + '.', suffix='.expandindo', dir=d)
+        except OSError as e:
+            self.resultado = ('', texto_erro_disco(e), '')
+            return
+        try:
+            ext = extensao_pacote(self.pacote)
+            if ext == '.zip':
+                self._zip(tmp)
+            elif ext in EXT_TAR:
+                self._tar(tmp)
+            else:
+                self._7z(tmp)
+            self.resultado = (self._finalizar(tmp, d), '', '')
+        except ErroPacote as e:
+            self.resultado = ('', e.texto, e.codigo)
+        except OSError as e:
+            self.resultado = ('', texto_erro_disco(e), '')
+        except (zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, lzma.LZMAError, ValueError, OverflowError):
+            self.resultado = ('', DANIFICADO, '')
+        finally:
+            self.senha = None
+            if os.path.isdir(tmp):
+                shutil.rmtree(tmp, ignore_errors=True)  # só a pasta temporária que esta tarefa criou
+
+    def _finalizar(self, tmp, d):
+        itens = os.listdir(tmp)
+        if not itens:
+            raise ErroPacote('o arquivo está vazio.')
+        if len(itens) == 1:
+            src = os.path.join(tmp, itens[0])
+            b, e = (itens[0], '') if os.path.isdir(src) else os.path.splitext(itens[0])
+            alvo = nome_sem_conflito(d, b, e)
+            os.rename(src, alvo)
+            return alvo
+        alvo = nome_sem_conflito(d, nome_base_pacote(self.pacote))
+        os.chmod(tmp, 0o777 & ~UMASK)  # o mkdtemp cria com 0700
+        os.rename(tmp, alvo)
+        return alvo
+
+    def _zip(self, tmp):
+        with zipfile.ZipFile(self.pacote) as z:
+            infos = z.infolist()
+            cifrado = any(zi.flag_bits & 1 for zi in infos)
+            estranho = any(zi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2,
+                                                    zipfile.ZIP_LZMA) for zi in infos)   # 99 = AES
+            if estranho or (cifrado and motor_7z()):
+                return self._7z(tmp, 'zip com esta criptografia' if cifrado else 'zip com esta compressão')
+            if cifrado and not self.senha:
+                raise ErroPacote('', 'senha')
+            senha = self.senha.encode('utf-8') if self.senha else None
+            total, feito = sum(zi.file_size for zi in infos) or 1, 0
+            for zi in infos:
+                self.conferir()
+                partes = _seguro(_nome_zip(zi))
+                if not partes or partes[0] in IGNORAR or partes[-1] in IGNORAR:
+                    continue
+                alvo = os.path.join(tmp, *partes)
+                if zi.is_dir():
+                    os.makedirs(alvo, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(alvo), exist_ok=True)
+                try:
+                    with z.open(zi, pwd=senha) as src, open(alvo, 'wb') as dst:
+                        while True:
+                            bloco = src.read(1 << 20)
+                            if not bloco:
+                                break
+                            dst.write(bloco)
+                            feito += len(bloco)
+                            self.avancar(feito, total)
+                            self.conferir()
+                except RuntimeError as e:   # "Bad password for file"
+                    if cifrado:
+                        raise ErroPacote('', 'senha-errada')
+                    raise ErroPacote(str(e))
+                except zipfile.BadZipFile:
+                    if cifrado:             # a conferência rápida da senha às vezes passa; o CRC não
+                        raise ErroPacote('', 'senha-errada')
+                    raise
+                modo = (zi.external_attr >> 16) & 0o777
+                if zi.create_system == 3 and modo & 0o111:
+                    os.chmod(alvo, 0o777 & ~UMASK)
+                try:
+                    t = time.mktime(zi.date_time + (0, 0, -1))
+                    os.utime(alvo, (t, t))
+                except (OverflowError, ValueError, OSError):
+                    pass
+
+    def _tar(self, tmp):
+        tam = os.path.getsize(self.pacote) or 1
+        with open(self.pacote, 'rb') as bruto, tarfile.open(fileobj=bruto, mode='r:*') as t:
+            for m in t:
+                self.conferir()
+                partes = _seguro(m.name)
+                if not partes or partes[0] in IGNORAR or partes[-1] in IGNORAR:
+                    continue
+                try:
+                    t.extract(m, tmp, filter='data')   # o filtro barra links para fora, dispositivos e afins
+                except tarfile.FilterError:
+                    continue
+                self.avancar(bruto.tell(), tam)
+
+    def _7z(self, tmp, oque=None):
+        exe = motor_7z()
+        if not exe:
+            oque = oque or f'arquivos {extensao_pacote(self.pacote)}'
+            raise ErroPacote(f'para expandir {oque}, o 7-Zip precisa estar instalado. '
+                             f'Você pode usar “Abrir com ▸ Ark”.', 'motor')
+        args = [exe, 'x', '-y', '-bso0', '-bsp1', '-bse1', '-o' + tmp, '-xr!__MACOSX', '-xr!.DS_Store']
+        if not self.senha:
+            args.append('-p')       # sem senha: o 7z falha (e a gente pergunta) em vez de esperar no terminal
+        args += ['--', self.pacote]
+        env = dict(os.environ, LC_ALL='C')
+        p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        try:
+            if self.senha:
+                p.stdin.write(self.senha.encode('utf-8') + b'\n')   # pela entrada: a senha não aparece no `ps`
+            p.stdin.close()
+        except OSError:
+            pass
+        saida = b''
+        while True:
+            bloco = p.stdout.read1(4096) if hasattr(p.stdout, 'read1') else p.stdout.read(4096)
+            if not bloco:
+                break
+            saida = (saida + bloco)[-16384:]
+            pc = re.findall(rb'(\d+)%', bloco)
+            if pc:
+                self.avancar(int(pc[-1]), 100)
+            if self.parar:
+                p.terminate()
+        rc = p.wait()
+        self.conferir()
+        if rc == 0:
+            return
+        t = saida.decode('utf-8', 'replace')
+        if 'Wrong password' in t or 'Cannot open encrypted archive' in t:
+            raise ErroPacote('', 'senha-errada' if self.senha else 'senha')
+        if 'not enough space' in t or 'No space left' in t:
+            raise ErroPacote(texto_erro_disco(OSError(28, '')))
+        if 'Unsupported Method' in t or 'Unsupported' in t:
+            raise ErroPacote('este formato não é aceito pelo 7-Zip instalado (para rar, instale o 7zip-rar). '
+                             'Você pode usar “Abrir com ▸ Ark”.', 'motor')
+        raise ErroPacote(DANIFICADO)
+
+
+def listar_pacote(c, limite=3000, tempo=1.5):
+    """O conteúdo para a Visualização Rápida: {'itens': [(caminho, tamanho, é_pasta)], 'total', 'bytes',
+    'senha' (cifrado), 'mais' (lista cortada)}. Nunca expande nada; para no limite de itens ou de tempo."""
+    r = {'itens': [], 'total': 0, 'bytes': 0, 'senha': False, 'mais': False}
+    ext, fim = extensao_pacote(c), time.time() + tempo
+
+    def por(nome, tam, pasta_):
+        partes = _seguro(nome)
+        if not partes or partes[0] in IGNORAR or partes[-1] in IGNORAR:
+            return
+        r['total'] += 1
+        r['bytes'] += tam
+        if len(r['itens']) < limite:
+            r['itens'].append(('/'.join(partes), tam, pasta_))
+        else:
+            r['mais'] = True
+    if ext == '.zip':
+        with zipfile.ZipFile(c) as z:
+            for zi in z.infolist():
+                r['senha'] |= bool(zi.flag_bits & 1)
+                por(_nome_zip(zi), zi.file_size, zi.is_dir())
+    elif ext in EXT_TAR:
+        with tarfile.open(c, 'r:*') as t:
+            for m in t:
+                por(m.name, m.size if m.isfile() else 0, m.isdir())
+                if time.time() > fim:
+                    r['mais'] = True
+                    break
+    else:
+        exe = motor_7z()
+        if not exe:
+            raise ErroPacote('', 'motor')
+        p = subprocess.run([exe, 'l', '-slt', '-p', '-ba', '--', c], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=6, env=dict(os.environ, LC_ALL='C'))
+        t = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if 'Cannot open encrypted archive' in t:
+            r['senha'] = True
+            return r
+        for bloco in t.split('\n\n'):
+            k = dict(x.split(' = ', 1) for x in bloco.splitlines() if ' = ' in x)
+            if 'Path' in k:
+                r['senha'] |= k.get('Encrypted') == '+'
+                por(k['Path'], int(k.get('Size') or 0), k.get('Folder') == '+' or 'D' in k.get('Attributes', '')[:1])
+    return r
+
+
+def rodar(t, dona=None, fim=None):
+    """Põe a tarefa para rodar; o progresso aparece depois de ATRASO_PROGRESSO (no rodapé da janela `dona`, ou numa
+    janelinha própria); `fim(caminho, erro, código)` roda na thread da tela."""
+    TRABALHOS.append(t)
+    app = QApplication.instance()
+    if app.quitOnLastWindowClosed():   # fechar a última janela não pode matar um trabalho pela metade
+        app.setQuitOnLastWindowClosed(False)
+        app.setProperty('arquivos-devolver-saida', True)
+
+    def acabou():
+        if t in TRABALHOS:
+            TRABALHOS.remove(t)
+        Progresso.tirar(t)
+        if fim:
+            fim(*t.resultado)
+        if not TRABALHOS and app.property('arquivos-devolver-saida'):
+            app.setProperty('arquivos-devolver-saida', False)
+            app.setQuitOnLastWindowClosed(True)
+            if not any(w.isVisible() for w in app.topLevelWidgets() if not isinstance(w, QMenu)):
+                QTimer.singleShot(0, app.quit)
+    t.finished.connect(acabou)
+    QTimer.singleShot(ATRASO_PROGRESSO, lambda: t in TRABALHOS and Progresso.mostrar(t, dona))
+    t.start()
+    return t
+
+
+def comprimir(caminhos, pronto=None, dona=None):
+    """Comprime em "nome.zip" (ou "Arquivo.zip", "Arquivo 2.zip"… para vários) na mesma pasta, em segundo plano.
+    pronto(alvo, erro)."""
     if not caminhos:
         return None
     d = os.path.dirname(caminhos[0])
     alvo = nome_sem_conflito(d, os.path.basename(caminhos[0]) if len(caminhos) == 1 else 'Arquivo', '.zip')
-    t = Compactar(list(caminhos), alvo)
-    TRABALHOS.append(t)
-
-    def fim(a, erro):
-        if t in TRABALHOS:
-            TRABALHOS.remove(t)
-        if pronto:
-            pronto(a, erro)
-    t.pronto.connect(fim)
-    t.start()
+    rodar(Compactar(list(caminhos), alvo), dona,
+          lambda a, erro, cod: pronto and cod != 'cancelado' and pronto(a, erro))
     return alvo
+
+
+def expandir(pacotes, dona=None, pronto=None, senha=None):
+    """Expande cada pacote ao lado dele; pede a senha (folha na janela) quando precisa. pronto(resultado)."""
+    for p in pacotes:
+        def fim(res, erro, cod, p=p):
+            viva = dona if dona in Janela.abertas else None
+            if cod in ('senha', 'senha-errada'):
+                s = pedir_senha(viva, p, cod == 'senha-errada')
+                if s:
+                    expandir([p], dona, pronto, s)
+            elif cod == 'cancelado':
+                return
+            elif erro:
+                QMessageBox.warning(viva, marca.nome('arquivos'), f'Não foi possível expandir “{os.path.basename(p)}”: {erro}')
+            elif pronto:
+                pronto(res)
+        rodar(Expandir(p, senha), dona, fim)
+        senha = None
+
+
+class Cadeado(QWidget):
+    """O cadeado desenhado da folha de senha."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(48, 56)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cor = self.palette().text().color()
+        p.setPen(QPen(cor, 5, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(11, 4, 26, 30), 0, 180 * 16)
+        p.drawLine(QPointF(11, 19), QPointF(11, 26))
+        p.drawLine(QPointF(37, 19), QPointF(37, 26))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor('#d9a521'))
+        p.drawRoundedRect(QRectF(4, 24, 40, 30), 7, 7)
+        p.setBrush(QColor(0, 0, 0, 90))
+        p.drawEllipse(QPointF(24, 36), 4, 4)
+        p.drawRect(QRectF(22.5, 38, 3, 8))
+
+
+class FolhaSenha(QDialog):
+    """A folha do Mac que desce do topo da janela pedindo a senha do pacote. A senha não é guardada."""
+
+    def __init__(self, pai, pacote, errada=False):
+        super().__init__(pai, (Qt.Dialog | Qt.FramelessWindowHint) if pai else Qt.Dialog)
+        self.setWindowTitle(marca.nome('arquivos'))
+        self.setWindowModality(Qt.WindowModal if pai else Qt.ApplicationModal)
+        self.setMinimumWidth(420)
+        g = QHBoxLayout(self)
+        g.setContentsMargins(20, 20, 20, 16)
+        g.setSpacing(16)
+        g.addWidget(Cadeado(), 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        t = QLabel(f'“{os.path.basename(pacote)}” está protegido por senha.', wordWrap=True)
+        f = t.font()
+        f.setBold(True)
+        t.setFont(f)
+        self.aviso = QLabel('Senha incorreta. Tente de novo.' if errada else 'Digite a senha para expandir o arquivo.',
+                            wordWrap=True)
+        if errada:
+            self.aviso.setStyleSheet('color: #d70015;')
+        self.campo = QLineEdit(echoMode=QLineEdit.Password, placeholderText='Senha')
+        self.campo.setMinimumWidth(260)
+        b = QHBoxLayout()   # como no Mac: Cancelar à esquerda do botão principal, sem ícones
+        b.addStretch(1)
+        cancelar, ok = QPushButton('Cancelar'), QPushButton('Expandir', default=True)
+        for x in (cancelar, ok):
+            x.setMinimumWidth(96)
+            b.addWidget(x)
+        cancelar.clicked.connect(self.reject)
+        ok.clicked.connect(self.accept)
+        for w in (t, self.aviso, self.campo):
+            col.addWidget(w)
+        col.addSpacing(6)
+        col.addLayout(b)
+        g.addLayout(col, 1)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        pai = self.parentWidget()
+        if pai:   # como a folha do Mac: presa ao topo da janela, no meio
+            w = pai.window()
+            topo = w.mapToGlobal(QPoint(0, 0)).y() + (w.menuWidget().height() if hasattr(w, 'menuWidget') and w.menuWidget() else 0)
+            barra = next(iter(w.findChildren(QToolBar)), None) if isinstance(w, QMainWindow) else None
+            topo += barra.height() if barra else 0
+            self.move(w.mapToGlobal(QPoint(0, 0)).x() + (w.width() - self.width()) // 2, topo)
+        self.campo.setFocus()
+
+    def paintEvent(self, _):
+        if not self.parentWidget():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), self.palette().window().color())
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setPen(QPen(self.palette().mid().color(), 1))
+        p.drawRect(QRectF(self.rect()).adjusted(0.5, -1, -0.5, -0.5))
+
+    def senha(self):
+        return self.campo.text()
+
+
+def pedir_senha(pai, pacote, errada=False):
+    """A senha digitada, ou None se cancelou. (Os testes trocam esta função.)"""
+    f = FolhaSenha(pai, pacote, errada)
+    try:
+        return f.senha() if f.exec_() == QDialog.Accepted and f.senha() else None
+    finally:
+        f.campo.clear()
+        f.deleteLater()
+
+
+class BotaoParar(QAbstractButton):
+    """O "x" num círculo cinza do progresso do Finder."""
+
+    def __init__(self):
+        super().__init__(cursor=Qt.PointingHandCursor, toolTip='Parar')
+        self.setFixedSize(16, 16)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        c = self.palette().text().color()
+        c.setAlpha(150 if self.underMouse() else 95)
+        p.setBrush(c)
+        p.drawEllipse(QRectF(0.5, 0.5, 15, 15))
+        p.setPen(QPen(self.palette().base().color(), 1.6, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(5.2, 5.2), QPointF(10.8, 10.8))
+        p.drawLine(QPointF(10.8, 5.2), QPointF(5.2, 10.8))
+
+    def enterEvent(self, e):
+        self.update()
+
+    def leaveEvent(self, e):
+        self.update()
+
+
+class LinhaTarefa(QWidget):
+    """Título, barra fina e o botão de parar de um trabalho."""
+
+    def __init__(self, t, largura=150):
+        super().__init__()
+        self.t = t
+        h = QHBoxLayout(self)
+        h.setContentsMargins(6, 0, 6, 0)
+        h.setSpacing(8)
+        self.rotulo = QLabel(t.titulo)
+        f = self.rotulo.font()
+        f.setPointSizeF(f.pointSizeF() * 0.92)
+        self.rotulo.setFont(f)
+        self.barra = QProgressBar(textVisible=False, maximum=100)
+        self.barra.setFixedSize(largura, 6)
+        self.barra.setRange(0, 0)   # vai e vem até a primeira estimativa
+        self.parar = BotaoParar()
+        self.parar.clicked.connect(t.cancelar)
+        for w in (self.rotulo, self.barra, self.parar):
+            h.addWidget(w)
+        t.progresso.connect(self.avancou)
+
+    def avancou(self, p):
+        if p < 0:
+            self.barra.setRange(0, 0)
+        else:
+            self.barra.setRange(0, 100)
+            self.barra.setValue(p)
+
+
+class Progresso(QWidget):
+    """Lista dos trabalhos em andamento: no rodapé de uma janela do Celeiro ou, sem janela (Mesa, linha de
+    comando), numa janelinha própria como a do Utilitário de Compactação do Mac."""
+    solta = None
+
+    def __init__(self, avulsa=False):
+        super().__init__(None, Qt.Tool | Qt.WindowStaysOnTopHint) if avulsa else super().__init__()
+        self.avulsa = avulsa
+        self.linhas = {}
+        self.caixa = QVBoxLayout(self)
+        self.caixa.setContentsMargins(*((16, 14, 16, 14) if avulsa else (0, 0, 0, 0)))
+        self.caixa.setSpacing(10 if avulsa else 2)
+        if avulsa:
+            self.setWindowTitle(marca.nome('arquivos'))
+            self.setMinimumWidth(420)
+        self.hide()
+
+    def adicionar(self, t):
+        if t in self.linhas:
+            return
+        self.linhas[t] = LinhaTarefa(t, 260 if self.avulsa else 150)
+        self.caixa.addWidget(self.linhas[t])
+        if self.avulsa and not self.isVisible():
+            g = QApplication.primaryScreen().availableGeometry()
+            self.adjustSize()
+            self.move(g.center().x() - self.width() // 2, g.top() + g.height() // 4)
+        self.show()
+
+    def remover(self, t):
+        w = self.linhas.pop(t, None)
+        if w:
+            w.hide()
+            w.deleteLater()
+        if not self.linhas:
+            self.hide()
+        elif self.avulsa:
+            self.adjustSize()
+
+    @staticmethod
+    def mostrar(t, dona=None):
+        if dona in Janela.abertas:
+            dona.tarefas.adicionar(t)
+        else:
+            Progresso.solta = Progresso.solta or Progresso(True)
+            Progresso.solta.adicionar(t)
+
+    @staticmethod
+    def tirar(t):
+        for p in [Progresso.solta] + [j.tarefas for j in Janela.abertas]:
+            if p and t in p.linhas:
+                p.remover(t)
+
+    def paintEvent(self, _):
+        if self.avulsa:   # o tema deixa as janelas translúcidas; esta precisa de fundo
+            p = QPainter(self)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect(), self.palette().window().color())
 
 
 def etiquetas_de(c):
@@ -327,7 +909,7 @@ def apps_para(c):
     padrao = Gio.AppInfo.get_default_for_type(mime, False)
     r, nomes, ids = [], set(), set()
     for a in ([padrao] if padrao else []) + list(Gio.AppInfo.get_all_for_type(mime)):
-        if a.get_id() in ids or (a is not padrao and not a.should_show()):
+        if a.get_id() in ids or (a is not padrao and not a.should_show()) or a.get_id() == 'arquivos-expandir.desktop':
             continue
         nome = a.get_display_name()
         if nome in nomes:   # o mesmo programa em dois .desktop (Chrome)
@@ -473,7 +1055,9 @@ class Contexto:
 
     def abrir(self, cs):
         if not self._delegou('abrir', cs):
-            for c in cs[:20]:
+            pacotes = [c for c in cs if eh_pacote(c)]   # como no Mac: abrir um zip o expande ao lado
+            expandir(pacotes, None, lambda r: self.criados([r], 'criar'))
+            for c in [c for c in cs if c not in pacotes][:20]:
                 kio('exec', c)
 
     def nova_aba(self, c):
@@ -515,6 +1099,9 @@ class Contexto:
 
     def criados(self, cs, acao='copiar'):
         self._delegou('criados', cs)
+
+    def comprimido(self, alvo):
+        self.criados([alvo], 'criar')
 
     def nova_pasta_com(self, cs):
         if self._delegou('nova_pasta_com', cs):
@@ -562,7 +1149,8 @@ def menu_arquivos(caminhos, ctx=None, pai=None):
     m = macmenu.Menu('', pai)
 
     def zipar():
-        comprimir(cs, lambda alvo, erro: ctx.avisar(f'Não foi possível comprimir: {erro}') if erro else ctx.criados([alvo], 'criar'))
+        comprimir(cs, lambda alvo, erro: ctx.avisar(f'Não foi possível comprimir: {erro}') if erro else ctx.comprimido(alvo),
+                  getattr(ctx, 'j', None))
 
     def etiqueta(nome, ligar):
         if alternar_etiqueta(cs, nome, ligar):
@@ -626,6 +1214,9 @@ def menu_arquivos(caminhos, ctx=None, pai=None):
             s.separador()
             s.item('Abrir no Dolphin', lambda: executar('dolphin', um))
         else:
+            if eh_imagem(um):
+                s.item('Definir Imagem como Plano de Fundo', lambda: executar('macbook-fundo', 'aplicar', um))
+                s.separador()
             s.item('Mostrar no Dolphin', lambda: executar('dolphin', '--select', um))
     return m
 
@@ -817,6 +1408,8 @@ class Conteudo(QStackedWidget):
         for w in (self.imagem, self.texto, self.paginas, self.ficha):
             w.setFocusPolicy(Qt.NoFocus)
             self.addWidget(w)
+        if com_midia:
+            self._montar_pacote()
         self.tocador = None
         if com_midia:
             self.tocador = QMediaPlayer(self)
@@ -861,6 +1454,8 @@ class Conteudo(QStackedWidget):
             self.setCurrentWidget(self.midia)
             self.tocador.setMedia(QMediaContent(QUrl.fromLocalFile(c)))
             return self.tocador.play()
+        elif self.com_midia and info.isFile() and eh_pacote(c) and self._pacote(c):
+            return self.setCurrentWidget(self.pacote)
         elif info.isFile() and tipo(c).inherits('text/plain'):
             try:
                 with open(c, 'rb') as f:
@@ -888,6 +1483,74 @@ class Conteudo(QStackedWidget):
         cx.addStretch()
         self.paginas.setWidget(w)
         return bool(pgs)
+
+    def _montar_pacote(self):
+        """Visualização Rápida de um zip/tar/7z: ícone, nome e resumo no alto e a lista do que há dentro."""
+        self.pacote = QWidget()
+        cx = QVBoxLayout(self.pacote)
+        cx.setContentsMargins(12, 10, 12, 0)
+        topo = QHBoxLayout()
+        topo.setSpacing(14)
+        self.pacote_icone = QLabel()
+        self.pacote_nome = QLabel(textFormat=Qt.RichText, wordWrap=True)
+        topo.addWidget(self.pacote_icone)
+        topo.addWidget(self.pacote_nome, 1)
+        cx.addLayout(topo)
+        self.pacote_lista = QTreeWidget(rootIsDecorated=True, alternatingRowColors=True, uniformRowHeights=True,
+                                        focusPolicy=Qt.NoFocus, selectionMode=QAbstractItemView.NoSelection)
+        self.pacote_lista.setHeaderLabels(['Nome', 'Tamanho'])
+        self.pacote_lista.setFrameShape(QTreeWidget.NoFrame)
+        self.pacote_lista.header().setStretchLastSection(False)
+        self.pacote_lista.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.pacote_lista.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        cx.addWidget(self.pacote_lista, 1)
+        self.addWidget(self.pacote)
+
+    def _pacote(self, c):
+        try:
+            r = listar_pacote(c)
+        except (ErroPacote, OSError, zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, lzma.LZMAError,
+                ValueError, subprocess.SubprocessError):
+            return False   # danificado, ou 7z sem o 7-Zip: fica o ícone com os detalhes
+        prov = QApplication.instance().provedor
+        self.pacote_icone.setPixmap(prov.icon(QFileInfo(c)).pixmap(64))
+        tam = lambda b: LOCAL.formattedDataSize(b, 1, QLocale.DataSizeSIFormat)
+        n = r['total']
+        linha = f'{n} {"item" if n == 1 else "itens"}' + (f' · {tam(r["bytes"])} expandido' if r['bytes'] else '')
+        if r['senha']:
+            linha += ' · protegido por senha'
+        if r['mais']:
+            linha += f' · mostrando os primeiros {len(r["itens"])}'
+        self.pacote_nome.setText(f'<b style="font-size:large">{html.escape(os.path.basename(c))}</b><br>'
+                                 f'<span>{html.escape(linha)}</span>')
+        L = self.pacote_lista
+        L.clear()
+        pastas = {}
+        ic_pasta = QIcon.fromTheme('folder')
+
+        def pasta_de(caminho):
+            if not caminho:
+                return L.invisibleRootItem()
+            if caminho not in pastas:
+                pai, _, nome = caminho.rpartition('/')
+                it = QTreeWidgetItem(pasta_de(pai), [nome, '—'])
+                it.setIcon(0, ic_pasta)
+                it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                pastas[caminho] = it
+            return pastas[caminho]
+        for caminho, b, eh_pasta in sorted(r['itens'], key=lambda x: x[0].casefold()):
+            if eh_pasta:
+                pasta_de(caminho)
+                continue
+            pai, _, nome = caminho.rpartition('/')
+            it = QTreeWidgetItem(pasta_de(pai), [nome, tam(b)])
+            it.setIcon(0, QIcon.fromTheme(MIMES.mimeTypeForFile(nome, QMimeDatabase.MatchExtension).iconName(),
+                                          QIcon.fromTheme('text-x-generic')))
+            it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        if L.topLevelItemCount() <= 3:   # um só nível no topo (a pasta do projeto): já aberto, como no Mac
+            for k in range(L.topLevelItemCount()):
+                L.topLevelItem(k).setExpanded(True)
+        return True
 
     def _detalhes(self, info):
         prov = QApplication.instance().provedor
@@ -1267,7 +1930,12 @@ class Janela(QMainWindow):
 
     def _lateral(self):
         self.lateral = QListWidget()
-        self.lateral.setIconSize(QSize(18, 18))
+        try:                             # Aparência ▸ Tamanho dos ícones na barra lateral (arquivos/estilo)
+            from pomar_estilo import tamanho_barra_lateral
+            lado = tamanho_barra_lateral()
+        except ImportError:
+            lado = 18
+        self.lateral.setIconSize(QSize(lado, lado))
         self.lateral.setMinimumWidth(150)
         self.lateral.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.lateral.setTextElideMode(Qt.ElideRight)
@@ -1536,6 +2204,8 @@ class Janela(QMainWindow):
         self.setCentralWidget(d)
         self.rodape = QLabel(alignment=Qt.AlignCenter)
         self.statusBar().addWidget(self.rodape, 1)
+        self.tarefas = Progresso()   # comprimir/expandir demorados: título, barra e parar, no canto do rodapé
+        self.statusBar().addPermanentWidget(self.tarefas)
 
     # ---- estado
     def visao(self):
@@ -1814,8 +2484,17 @@ class Janela(QMainWindow):
         s = self.selecao()
         if len(s) == 1 and os.path.isdir(s[0]):
             return self.ir(s[0])
-        for c in s[:20]:
+        self.abrir_arquivos(s)
+
+    def abrir_arquivos(self, cs):
+        """Abre no programa padrão; pacotes (zip, tar…) são expandidos ao lado, como no Mac."""
+        pacotes = [c for c in cs if eh_pacote(c)]
+        self.expandir(pacotes)
+        for c in [c for c in cs if c not in pacotes][:20]:
             kio('exec', c)
+
+    def expandir(self, pacotes):
+        expandir(pacotes, self, lambda r: self in Janela.abertas and self.criados([r], 'criar'))
 
     def olhar(self):
         if self.olhada.isVisible():
@@ -1952,8 +2631,15 @@ class Janela(QMainWindow):
     def comprimir(self):
         s = self.selecao()
         if s:
-            comprimir(s, lambda alvo, erro: QMessageBox.warning(self, 'Comprimir', f'Não foi possível comprimir: {erro}')
-                      if erro else self.criados([alvo], 'criar'))
+            comprimir(s, lambda alvo, erro: QMessageBox.warning(self if self in Janela.abertas else None, 'Comprimir',
+                                                                f'Não foi possível comprimir: {erro}')
+                      if erro else self.comprimido(alvo), self)
+
+    def comprimido(self, alvo):
+        """Como no Mac: o .zip novo fica selecionado, com o nome pronto para trocar."""
+        if self in Janela.abertas:
+            self._lembrar(('criar', [alvo]))
+            self.quando_existir([alvo], lambda: (self.marcar(alvo), self.renomear()))
 
     def renomear_lote(self, cs):
         feitos, _ = dialogo_renomear_lote(self, cs)
@@ -2173,8 +2859,7 @@ class ContextoJanela(Contexto):
     def abrir(self, cs):
         if len(cs) == 1 and os.path.isdir(cs[0]):
             return self.j.ir(cs[0])
-        for c in cs[:20]:
-            kio('exec', c)
+        self.j.abrir_arquivos(cs)
 
     def nova_aba(self, c):
         Janela(c).show()
@@ -2193,6 +2878,9 @@ class ContextoJanela(Contexto):
 
     def criados(self, cs, acao='copiar'):
         self.j.criados(cs, acao)
+
+    def comprimido(self, alvo):
+        self.j.comprimido(alvo)
 
     def nova_pasta_com(self, cs):
         return self.j.nova_pasta_com(cs)
@@ -2220,6 +2908,27 @@ def menu_cli(x, y, caminhos, delegar=()):
         if not TRABALHOS and not abertas:
             app.quit()
     t = QTimer(app, interval=400, timeout=talvez_sair)
+    t.start()
+    return app.exec_()
+
+
+def expandir_cli(caminhos):
+    """`arquivos --expandir pacote…`: o Utilitário de Compactação do Mac (o padrão para abrir zip, tar.gz, 7z…
+    fora do Celeiro, como na Mesa ou nos downloads do navegador). Só a janelinha de progresso, se demorar."""
+    app = QApplication.instance()
+    app.setQuitOnLastWindowClosed(False)
+    cs = [QUrl(c).toLocalFile() if c.startswith('file:') else os.path.abspath(os.path.expanduser(c)) for c in caminhos]
+    cs = [c for c in cs if eh_pacote(c)]
+    if not cs:
+        print('uso: arquivos --expandir pacote.zip|.tar.gz|.7z…', file=sys.stderr)
+        return 2
+    expandir(cs)
+
+    def talvez_sair():
+        abertas = [w for w in app.topLevelWidgets() if w.isVisible() and not isinstance(w, QMenu)]
+        if not TRABALHOS and not abertas:
+            app.quit()
+    t = QTimer(app, interval=300, timeout=talvez_sair)
     t.start()
     return app.exec_()
 
@@ -2283,6 +2992,8 @@ def main():
             print('uso: arquivos --menu-arquivo X Y caminho… [--delegar=renomear,olhar,…]', file=sys.stderr)
             return 2
         return menu_cli(x, y, [c for c in a[n + 3:] if not c.startswith('--')], delegar)
+    if '--expandir' in app.arguments():
+        return expandir_cli([a for a in app.arguments()[1:] if not a.startswith('--')])
     args = [a for a in app.arguments()[1:] if not a.startswith('--')]
     if '--servico' in app.arguments():
         app.setQuitOnLastWindowClosed(False)

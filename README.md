@@ -12,7 +12,9 @@ Faz parte do **[Pomar OS](https://github.com/Pomar-OS/pomar-os)**, que dá o jei
 
 - Visões em ícones, lista e colunas (⌘1, ⌘2, ⌘3), com miniaturas de fotos e vídeos
 - Prévia rápida com a barra de espaço (imagem, PDF, texto, áudio e vídeo); as setas trocam o arquivo
-- Nova pasta (⌘⇧N) já abre para renomear; Duplicar (⌘D); Comprimir; Ir para a Pasta (⌘⇧G); Desfazer (⌘Z)
+- Nova pasta (⌘⇧N) já abre para renomear; Duplicar (⌘D); Ir para a Pasta (⌘⇧G); Desfazer (⌘Z)
+- Comprimir cria "nome.zip" (ou "Arquivo.zip") ao lado, já com o nome para trocar; abrir um zip, tar.gz, tar.xz, 7z ou rar expande ao lado, sem abrir outro programa
+- Trabalhos longos mostram o progresso no rodapé, com botão de parar; zip com senha pede a senha numa folha; a prévia rápida de um pacote lista o que há dentro
 - Copiar e colar; ⌘⌥V move; o rodapé mostra os itens e o espaço livre
 - Clique direito igual ao do macOS: arquivo, pasta, vários itens, área vazia, Lixeira, barra lateral, discos e servidores
 - Rede na barra lateral e Conectar ao Servidor (⌘K); ⏏ para ejetar discos e desconectar servidores
