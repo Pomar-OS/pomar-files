@@ -25,6 +25,18 @@ try:
 except ImportError:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'comum'))
     import marca
+try:
+    import som                        # comum/som.py: sons do sistema (Ajustes ▸ Som)
+except ImportError:
+    som = None
+try:
+    import dock_emblema               # comum/dock_emblema.py: selo e barra de progresso no ícone da Dock
+except ImportError:
+    try:
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'comum'))
+        import dock_emblema
+    except ImportError:
+        dock_emblema = None
 from PyQt5.QtCore import (QDir, QEvent, QFileInfo, QLocale, QMimeData, QMimeDatabase,
                           QObject, QPoint, QPointF, QProcess, QRectF, QRunnable, QSettings, QSize, QStandardPaths,
                           QMarginsF, QSizeF, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Q_CLASSINFO, pyqtSignal, pyqtSlot)
@@ -115,6 +127,8 @@ def executar(*args):
 
 def kio(operacao, *caminhos):
     """Delega ao KDE. Os caminhos viram URLs para aceitar qualquer nome de arquivo."""
+    if operacao == 'move' and caminhos and caminhos[-1] == LIXO and som is not None:
+        som.tocar('trash-move')             # como o Finder ao mover para a Lixeira
     return executar('kioclient5', operacao, *[c if '://' in c or c == 'trash:/' else QUrl.fromLocalFile(c).toString(QUrl.FullyEncoded) for c in caminhos])
 
 
@@ -614,6 +628,14 @@ def listar_pacote(c, limite=3000, tempo=1.5):
     return r
 
 
+def progresso_na_dock():
+    """Barra de progresso no ícone dos Arquivos na Dock: a média dos trabalhos com estimativa, como no Finder."""
+    if dock_emblema is None:
+        return
+    vals = [t._ultimo for t in TRABALHOS if t._ultimo >= 0]
+    dock_emblema.progresso('arquivos', (sum(vals) / len(vals) / 100) if TRABALHOS and vals else None)
+
+
 def rodar(t, dona=None, fim=None):
     """Põe a tarefa para rodar; o progresso aparece depois de ATRASO_PROGRESSO (no rodapé da janela `dona`, ou numa
     janelinha própria); `fim(caminho, erro, código)` roda na thread da tela."""
@@ -627,6 +649,7 @@ def rodar(t, dona=None, fim=None):
         if t in TRABALHOS:
             TRABALHOS.remove(t)
         Progresso.tirar(t)
+        progresso_na_dock()
         if fim:
             fim(*t.resultado)
         if not TRABALHOS and app.property('arquivos-devolver-saida'):
@@ -635,6 +658,7 @@ def rodar(t, dona=None, fim=None):
             if not any(w.isVisible() for w in app.topLevelWidgets() if not isinstance(w, QMenu)):
                 QTimer.singleShot(0, app.quit)
     t.finished.connect(acabou)
+    t.progresso.connect(lambda _p: progresso_na_dock())
     QTimer.singleShot(ATRASO_PROGRESSO, lambda: t in TRABALHOS and Progresso.mostrar(t, dona))
     t.start()
     return t
@@ -1050,8 +1074,13 @@ def renomear_lote(caminhos, achar, trocar):
     return feitos, erros
 
 
+def terminal_padrao():
+    """O Terminal do Pomar (fork do QTerminal); sem ele, o Konsole de reserva. Os dois aceitam --new-tab e --workdir."""
+    return 'macbook-terminal' if shutil.which('macbook-terminal') else 'konsole'
+
+
 def terminal(pasta_, aba=False):
-    return executar('konsole', *(['--new-tab'] if aba else []), '--workdir', pasta_)
+    return executar(terminal_padrao(), *(['--new-tab'] if aba else []), '--workdir', pasta_)
 
 
 def copiar_para_area(caminhos, recortar=False):
@@ -1786,6 +1815,8 @@ class Lixeira(QWidget):
                                      'Não será possível desfazer esta ação.'):
             for arq, info, _, _ in itens:
                 apagar_da_lixeira(arq, info)
+            if som is not None:
+                som.tocar('trash-empty')        # o som de Esvaziar Lixeira
             self.atualizar()
 
     def copiar(self):
@@ -2154,7 +2185,7 @@ class Janela(QMainWindow):
         self.a_esvaziar = a('Esvaziar Lixeira…', lambda: self.lixo.esvaziar(), 'Ctrl+Shift+Backspace')
         self.a_ejetar = a('Ejetar', lambda: self.ejetar(self.aqui()), 'Ctrl+E')
         self.a_dolphin = a('Abrir pasta no Dolphin', lambda: executar('dolphin', self.aqui()))
-        self.a_terminal = a('Abrir Terminal aqui', lambda: executar('konsole', '--workdir', self.aqui()))
+        self.a_terminal = a('Abrir Terminal aqui', lambda: terminal(self.aqui()))
         fechar = a('Fechar Janela', self.close, 'Ctrl+W')
         for x in (self.a_nova, self.a_pasta, None, self.a_abrir, self.a_olhar, self.a_info, None, self.a_nome,
                   self.a_dup, self.a_zip, None, self.a_lixo, self.a_esvaziar, self.a_ejetar, None,

@@ -619,8 +619,9 @@ def _():
     tecla(Qt.Key_O, Qt.ControlModifier)
     tecla(Qt.Key_I, Qt.ControlModifier)
     j.a_terminal.trigger()
-    ops = [c[1] for c in chamadas if c[0] == 'kioclient5'] + [c[0] for c in chamadas if c[0] == 'konsole']
-    assert ops == ['exec', 'openProperties', 'konsole'], chamadas
+    term = arq.terminal_padrao()
+    ops = [c[1] for c in chamadas if c[0] == 'kioclient5'] + [c[0] for c in chamadas if c[0] == term]
+    assert ops == ['exec', 'openProperties', term], chamadas
 
 
 @caso('Comprimir cria "nome.zip"')
@@ -805,7 +806,8 @@ def _():
     assert t[-1] == ['Serviços', ['Nova Janela do Terminal na Pasta', 'Nova Aba do Terminal na Pasta', '—', 'Abrir no Dolphin']], t[-1]
     achar(m, 'Serviços', 'Nova Janela do Terminal na Pasta').trigger()
     achar(m, 'Serviços', 'Nova Aba do Terminal na Pasta').trigger()
-    assert ('konsole', '--workdir', c) in chamadas and ('konsole', '--new-tab', '--workdir', c) in chamadas, chamadas
+    term = arq.terminal_padrao()
+    assert (term, '--workdir', c) in chamadas and (term, '--new-tab', '--workdir', c) in chamadas, chamadas
     antes = len(arq.Janela.abertas)
     achar(m, 'Abrir em Nova Aba').trigger()
     assert len(arq.Janela.abertas) == antes + 1 and arq.Janela.abertas[-1].raiz == c
@@ -1113,6 +1115,23 @@ def _():
     with zipfile.ZipFile(AREA + '/Arquivo 2.zip') as z:
         assert sorted(z.namelist()) == ['notas.txt', 'relatório.txt'], z.namelist()
     sem_temporarios()
+
+
+@caso('Comprimir mostra a barra de progresso no ícone dos Arquivos na Dock e tira no fim (LauncherEntry)')
+def _():
+    if arq.dock_emblema is None:
+        return
+    os.environ['POMAR_DOCK_EMBLEMA_MUDO'] = '1'
+    arq.dock_emblema._ultimo.clear()
+    arq.dock_emblema.enviados.clear()
+    t = arq.Tarefa('teste')
+    arq.TRABALHOS.append(t)
+    t._ultimo = 40
+    arq.progresso_na_dock()
+    arq.TRABALHOS.remove(t)
+    arq.progresso_na_dock()
+    env = [p for a, p in arq.dock_emblema.enviados if a == 'arquivos']
+    assert env[:1] == [{'progress': 0.4, 'progress-visible': True}] and env[-1] == {'progress-visible': False}, env
 
 
 @caso('Abrir um .zip (Cmd+O / clique duplo) expande ao lado na pasta "nome", sem abrir o Ark; resultado selecionado')
