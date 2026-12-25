@@ -153,16 +153,45 @@ def itens_lixeira():
     return sorted(r, key=lambda x: x[3], reverse=True)
 
 
+def url_na_lixeira(arq):
+    """URL trash:/ do item, quando ele está na Lixeira do início (no KIO, a lixeira 0). Senão, None."""
+    dados = os.environ.get('XDG_DATA_HOME') or os.path.join(CASA, '.local', 'share')
+    if os.path.realpath(os.path.dirname(os.path.dirname(arq))) != os.path.realpath(os.path.join(dados, 'Trash')):
+        return None
+    u = QUrl()
+    u.setScheme('trash')
+    u.setPath('/0-' + os.path.basename(arq))
+    return u.toString(QUrl.FullyEncoded)
+
+
+def kio_agora(operacao, *caminhos, espera=600):
+    """Como kio(), mas espera o KIO terminar (Colocar de Volta e Desfazer precisam do resultado)."""
+    urls = [c if re.match(r'[a-z][a-z0-9+.-]*:', c) else QUrl.fromLocalFile(c).toString(QUrl.FullyEncoded) for c in caminhos]
+    try:
+        r = subprocess.run(['kioclient5', '--noninteractive', operacao, *urls], capture_output=True, text=True,
+                           timeout=espera)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if r.returncode == 0 else (r.stderr.strip().splitlines() or [f'kioclient5 saiu com {r.returncode}'])[-1]
+
+
 def restaurar(arq, info, orig):
-    """Põe de volta. Devolve None ou o motivo da falha."""
+    """Põe de volta pelo KIO (como o "Restaurar" do Dolphin). Devolve None ou o motivo da falha."""
     if os.path.lexists(orig):
         return f'Já existe um item chamado “{os.path.basename(orig)}” em {os.path.dirname(orig)}.'
     try:
         os.makedirs(os.path.dirname(orig), exist_ok=True)
-        shutil.move(arq, orig)
-        os.remove(info)
     except OSError as e:
         return e.strerror or str(e)
+    url = url_na_lixeira(arq)
+    erro = kio_agora('move', url or arq, orig)   # da lixeira 0 o KIO apaga o .trashinfo e o cache de tamanhos
+    if not os.path.lexists(orig):
+        return erro or f'Não foi possível pôr de volta “{os.path.basename(orig)}”.'
+    if os.path.exists(info) and not os.path.lexists(arq):  # lixeira de um disco externo: o .trashinfo fica conosco
+        try:
+            os.remove(info)
+        except OSError:
+            pass
     return None
 
 
@@ -1481,7 +1510,12 @@ class Conteudo(QStackedWidget):
             r.setPixmap(p)
             cx.addWidget(r)
         cx.addStretch()
-        self.paginas.setWidget(w)
+        velho = self.paginas.takeWidget()     # apagar o antigo na hora derruba o app se a troca vem de um
+        self.paginas.setWidget(w)              # evento dele; sai da tela e é apagado pelo laço de eventos
+        if velho is not None:
+            velho.hide()
+            velho.setParent(self.paginas)
+            velho.deleteLater()
         return bool(pgs)
 
     def _montar_pacote(self):
@@ -2137,7 +2171,7 @@ class Janela(QMainWindow):
         self.a_caminho = a('Copiar como caminho', lambda: QApplication.clipboard().setText('\n'.join(self.selecao() or [self.aqui()])), 'Ctrl+Alt+C')
         for x in (self.a_recortar, self.a_copiar, self.a_colar, self.a_mover, self.a_caminho,
                   a('Selecionar tudo', lambda: self.visao().selectAll(), 'Ctrl+A'),
-                  a('Buscar', lambda: (self.campo.setFocus(), self.campo.selectAll()), 'Ctrl+F')):
+                  a('Buscar', lambda: (self.campo.setFocus(Qt.ShortcutFocusReason), self.campo.selectAll()), 'Ctrl+F')):
             m.addAction(x)
         m = b.addMenu('Visualizar')
         g = QActionGroup(self)
@@ -2302,7 +2336,20 @@ class Janela(QMainWindow):
         self.a_avanca.setEnabled(bool(self.futuro))
         self._marcar_lateral()
         self._rodape()
-        self.visao().setFocus()
+        self._focar_lista()
+        QTimer.singleShot(0, self._focar_lista)  # as colunas criam a lista da pasta depois
+
+    def _focar_lista(self):
+        """Como no Finder: ao abrir a janela ou trocar de pasta, o teclado vale na lista (⌘A, Enter, setas).
+        Nas colunas, o foco vai para a coluna da pasta aberta, não para a moldura do QColumnView."""
+        v = self.visao()
+        if v is self.colunas:
+            cols = [c for c in v.findChildren(QAbstractItemView) if c is not v and c.isVisible()]
+            raiz = self.modelo.index(self.aqui())
+            alvo = next((c for c in cols if c.rootIndex() == raiz), None) or (cols[-1] if cols else None)
+            if alvo is not None:
+                return alvo.setFocus(Qt.OtherFocusReason)
+        v.setFocus(Qt.OtherFocusReason)
 
     def voltar(self):
         if self.passado:
@@ -2398,7 +2445,8 @@ class Janela(QMainWindow):
         self.cfg.setValue('modo', n)
         if self.raiz:
             self._rodape()
-        self.visao().setFocus()
+        self._focar_lista()
+        QTimer.singleShot(0, self._focar_lista)
 
     def ocultos(self):
         f = QDir.AllEntries | QDir.NoDotAndDotDot
@@ -2451,8 +2499,7 @@ class Janela(QMainWindow):
         tipo_ = acao[0]
         if tipo_ == 'renomear':
             _, antigo, novo = acao
-            if os.path.lexists(novo) and not os.path.lexists(antigo):
-                os.rename(novo, antigo)
+            if os.path.lexists(novo) and not os.path.lexists(antigo) and kio('move', novo, antigo):
                 self.quando_existir([antigo], lambda: self.marcar(antigo))
         elif tipo_ in ('criar', 'copiar'):  # desfazer uma criação manda o item criado para a Lixeira
             existentes = [c for c in acao[1] if os.path.lexists(c)]
@@ -2463,13 +2510,24 @@ class Janela(QMainWindow):
                 if os.path.lexists(destino) and not os.path.lexists(origem):
                     kio('move', destino, origem)
         elif tipo_ == 'lixeira':
-            itens = itens_lixeira()
-            voltaram = []
-            for orig in acao[1]:
-                x = next((x for x in itens if x[2] == orig), None)  # o mais recente com esse caminho
-                if x and not restaurar(x[0], x[1], x[2]):
+            self._por_de_volta(list(acao[1]))
+
+    def _por_de_volta(self, origens, voltaram=None, tentativas=30):
+        """Desfaz ⌘⌫: põe de volta, pelo KIO, o item mais recente da Lixeira com cada caminho. O KIO move para a
+        Lixeira em segundo plano: um ⌘Z logo depois espera (até ~3 s) os itens chegarem lá."""
+        voltaram = voltaram or []
+        itens = itens_lixeira()
+        faltam = []
+        for orig in origens:
+            x = next((x for x in itens if x[2] == orig), None)  # o mais recente com esse caminho
+            if x:
+                if not restaurar(x[0], x[1], x[2]):
                     voltaram.append(orig)
-            self.quando_existir(voltaram, lambda: self.selecionar(voltaram))
+            elif os.path.lexists(orig):
+                faltam.append(orig)   # ainda a caminho da Lixeira
+        if faltam and tentativas and self in Janela.abertas:
+            return QTimer.singleShot(100, lambda: self._por_de_volta(faltam, voltaram, tentativas - 1))
+        self.quando_existir(voltaram, lambda: (self.selecionar(voltaram), self._focar_lista()))
 
     # ---- operações
     def confirmar(self, texto):
@@ -2521,8 +2579,10 @@ class Janela(QMainWindow):
         c = self.selecao()[0]
         i = self.modelo.index(c)
         v = self._vista_do_item(i)
+        novo_atual = v.currentIndex() != i
         v.setCurrentIndex(i)
         v.scrollTo(i)
+        self._cancelou_edicao = False
 
         def so_o_nome():  # como no Finder: seleciona o nome sem a extensão
             ed = QApplication.focusWidget()
@@ -2547,13 +2607,15 @@ class Janela(QMainWindow):
             # Nas colunas, selecionar uma pasta anima a rolagem e, no fim (~250 ms), passa o foco para outra coluna: o
             # editor perde o foco e fecha sozinho (Cmd+Shift+N na visão padrão não renomeava). Por ~1 s, se ele fechou
             # sem o nome mudar e a pasta continua selecionada, reabre.
-            if not resta:
+            # Com um arquivo é igual quando ele ainda não era o item atual (⌘A logo ao abrir e Enter): a coluna de
+            # prévia nasce, a rolagem anima e o editor fechava antes da primeira letra.
+            if not resta or getattr(self, '_cancelou_edicao', False):
                 return
             if not editando() and os.path.lexists(c) and self.visao() is self.colunas and c in self.selecao():
                 editar()
             QTimer.singleShot(150, lambda: vigiar(resta - 1))
         editar()
-        if self.visao() is self.colunas and os.path.isdir(c):
+        if self.visao() is self.colunas and (os.path.isdir(c) or novo_atual):
             QTimer.singleShot(150, lambda: vigiar(7))
 
     def nova_pasta(self, d=None):
@@ -2816,9 +2878,17 @@ class Janela(QMainWindow):
                     DelegadoLateral.area_ejetar(self.lateral.visualItemRect(i)).contains(e.pos()):
                 self.ejetar(i.data(Qt.UserRole))
                 return True
+        if e.type() == QEvent.FocusIn and o is self.campo and not self.campo.text() and \
+                e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.OtherFocusReason):
+            # A coluna com o foco sumiu (itens foram para a Lixeira, a pasta mudou): o Qt passa o foco ao próximo
+            # widget, o campo Buscar, que engoliria ⌘Z, ⌘A e Enter. Como no Finder, o teclado fica na lista.
+            QTimer.singleShot(0, self._focar_lista)
         if e.type() == QEvent.KeyPress and isinstance(o, QLineEdit) and o is not self.campo \
-                and e.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self._enter_edicao = e.timestamp()  # Enter que confirma um nome não pode reabrir a edição
+                and e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            if e.key() == Qt.Key_Escape:
+                self._cancelou_edicao = True    # Esc cancela de vez: o vigia não reabre o nome
+            else:
+                self._enter_edicao = e.timestamp()  # Enter que confirma um nome não pode reabrir a edição
         v = self.visao() if e.type() == QEvent.KeyPress else None
         if v and not e.modifiers() & ~Qt.KeypadModifier and isinstance(o, QAbstractItemView) and (o is v or v.isAncestorOf(o)):
             if e.key() == Qt.Key_Space:

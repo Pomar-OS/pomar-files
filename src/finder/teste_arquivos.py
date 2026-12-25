@@ -321,6 +321,70 @@ def _():
     assert not os.listdir(LIXO_ARQS), 'ficou cópia na Lixeira'
 
 
+for _m, _nome in MODOS.items():
+    def _foco_ao_abrir(m=_m):
+        os.makedirs(AREA + '/Só um')
+        with open(AREA + '/Só um/carta.txt', 'w') as f:
+            f.write('x')
+        j = janela(m, AREA + '/Só um')
+        esperar(300)
+        f = QApplication.focusWidget()
+        assert isinstance(f, QAbstractItemView) and f is not j.colunas, \
+            f'ao abrir, o teclado não está na lista (foco: {type(f).__name__})'
+        tecla(Qt.Key_A, Qt.ControlModifier)
+        tecla(Qt.Key_Return)
+        assert ate(lambda: editor() is not None and editor() is not j.campo, 3), 'Cmd+A e Enter não abriram o nome'
+        esperar(700)   # nas colunas, a prévia nasce e a rolagem anima: o editor não pode fechar sozinho
+        assert editor() is not None and editor() is not j.campo, 'o editor do nome fechou antes de digitar'
+        digitar('bilhete')
+        tecla(Qt.Key_Return)
+        assert ate(lambda: os.path.exists(AREA + '/Só um/bilhete.txt')), sorted(os.listdir(AREA + '/Só um'))
+        j.ir(AREA + '/Projetos')
+        esperar(300)
+        f = QApplication.focusWidget()
+        assert isinstance(f, QAbstractItemView) and f is not j.colunas, f'ao trocar de pasta, foco: {type(f).__name__}'
+    caso(f'Logo ao abrir, a lista tem o teclado: Cmd+A e Enter renomeiam — {_nome}')(_foco_ao_abrir)
+
+
+@caso('Colunas: depois de Cmd+Backspace o teclado fica na lista e Cmd+Z põe de volta pelo KIO')
+def _():
+    j = janela(2)
+    j.marcar(AREA + '/notas.txt')
+    esperar(400)
+    tecla(Qt.Key_Backspace, Qt.ControlModifier)
+    assert ate(lambda: not existe('notas.txt'))
+    esperar(500)
+    assert QApplication.focusWidget() is not j.campo, 'o foco caiu no campo Buscar (ele engoliria o Cmd+Z)'
+    tecla(Qt.Key_Z, Qt.ControlModifier)
+    assert ate(lambda: existe('notas.txt')), 'não voltou'
+    assert not os.listdir(LIXO_ARQS), 'ficou cópia na Lixeira'
+    assert not os.listdir(BASE + '/dados/Trash/info'), 'ficou o .trashinfo'
+
+
+@caso('Cmd+Z logo depois de Cmd+Backspace (o KIO ainda movendo) também põe de volta')
+def _():
+    j = janela(1)
+    j.selecionar([AREA + '/notas.txt', AREA + '/relatório.txt'])
+    esperar(200)
+    tecla(Qt.Key_Backspace, Qt.ControlModifier)
+    tecla(Qt.Key_Z, Qt.ControlModifier)
+    assert ate(lambda: existe('notas.txt') and existe('relatório.txt') and not os.listdir(LIXO_ARQS), 10), \
+        f'pasta: {sorted(os.listdir(AREA))}, lixeira: {os.listdir(LIXO_ARQS) if os.path.isdir(LIXO_ARQS) else "-"}'
+
+
+@caso('Renomear nas colunas: Esc cancela e o nome não reabre sozinho')
+def _():
+    j = janela(2)
+    j.marcar(AREA + '/notas.txt')
+    esperar(400)
+    tecla(Qt.Key_Return)
+    assert ate(lambda: editor() is not None, 3)
+    tecla(Qt.Key_Escape)
+    esperar(1300)
+    assert editor() is None or editor() is j.campo, 'o editor reabriu depois do Esc'
+    assert existe('notas.txt')
+
+
 @caso('Desfazer renomear e desfazer nova pasta')
 def _():
     j = janela(1)
