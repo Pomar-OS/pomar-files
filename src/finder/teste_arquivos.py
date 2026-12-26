@@ -730,7 +730,7 @@ T = arq.macmenu.textos
 achar = arq.macmenu.achar
 arq.apps_para = lambda c: [('Kate', '/x/kate.desktop', True), ('Vim', '/x/vim.desktop', False)]
 ETQ = '[etiquetas]'
-PERTO = arq.macmenu.nome_marca('compartilhar.item', 'Aparelhos por Perto')   # AirDrop na marca apple
+PERTO = arq.macmenu.nome_marca('compartilhar.item', 'Tossbox')   # o nome muda com a marca
 MAIL = arq.macmenu.nome_marca('mail', 'Correio')
 COMP = ['Compartilhar', [PERTO, MAIL]]
 
@@ -949,7 +949,7 @@ def _():
     j.lista.grab()  # desenha as bolinhas sem erro
 
 
-@caso('Compartilhar ▸ AirDrop/Aparelhos por Perto (arquivos e pastas, Tossbox) e e-mail (só arquivos)')
+@caso('Compartilhar ▸ Tossbox (arquivos e pastas, Tossbox) e e-mail (só arquivos)')
 def _():
     j = janela(1)
     tossbox = bool(shutil.which('macbook-compartilhar'))

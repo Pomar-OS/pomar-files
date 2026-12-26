@@ -994,7 +994,7 @@ def pode_compartilhar(caminhos):
 
 
 def compartilhar_por_perto(caminhos):
-    """AirDrop/Aparelhos por Perto: a folha do Tossbox (macbook-compartilhar) com os aparelhos por perto."""
+    """Compartilhar ▸ Tossbox: a folha do Tossbox (macbook-compartilhar) com os aparelhos por perto."""
     return executar('macbook-compartilhar', *caminhos)
 
 
