@@ -993,6 +993,11 @@ def pode_compartilhar(caminhos):
     return shutil.which('xdg-email') is not None and all(os.path.isfile(c) for c in caminhos)
 
 
+def compartilhar_por_perto(caminhos):
+    """AirDrop/Aparelhos por Perto: a folha do Tossbox (macbook-compartilhar) com os aparelhos por perto."""
+    return executar('macbook-compartilhar', *caminhos)
+
+
 def compartilhar(caminhos):
     """Por e-mail (xdg-email abre o programa de e-mail com os anexos)."""
     args = []
@@ -1248,8 +1253,7 @@ def menu_arquivos(caminhos, ctx=None, pai=None):
     m.item('Visualização Rápida' if n == 1 else f'Visualização Rápida de {n} Itens', lambda: ctx.olhar(cs))
     m.separador()
     m.item('Copiar' if n == 1 else f'Copiar {n} Itens', lambda: ctx.copiar(cs))
-    m.item('Compartilhar…', lambda: compartilhar(cs), ativo=pode_compartilhar(cs),
-           dica=None if pode_compartilhar(cs) else 'Só arquivos podem ser compartilhados por e-mail.')
+    macmenu.menu_compartilhar(m, cs, compartilhar_por_perto, compartilhar)
     if n > 1:
         m.separador()
         m.item(f'Nova Pasta com Seleção ({n} Itens)', lambda: ctx.nova_pasta_com(cs), ativo=gravavel)
@@ -2154,7 +2158,7 @@ class Janela(QMainWindow):
             m.separador()
             m.item('Remover da Barra Lateral', lambda: self.remover_lateral(c))
             m.separador()
-            m.item('Compartilhar…', ativo=False, dica='Pastas não podem ser compartilhadas por e-mail.')
+            macmenu.menu_compartilhar(m, [c], compartilhar_por_perto, compartilhar)
         return m
 
     def _menu_lateral(self, p):

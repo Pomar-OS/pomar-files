@@ -730,6 +730,9 @@ T = arq.macmenu.textos
 achar = arq.macmenu.achar
 arq.apps_para = lambda c: [('Kate', '/x/kate.desktop', True), ('Vim', '/x/vim.desktop', False)]
 ETQ = '[etiquetas]'
+PERTO = arq.macmenu.nome_marca('compartilhar.item', 'Aparelhos por Perto')   # AirDrop na marca apple
+MAIL = arq.macmenu.nome_marca('mail', 'Correio')
+COMP = ['Compartilhar', [PERTO, MAIL]]
 
 
 def ponto(j, c):
@@ -762,7 +765,7 @@ def sem_icones(m):
 MENU_ARQUIVO = ['Abrir', ['Abrir com', ['Kate (padrão)', '—', 'Vim', '—', 'Outro…']], '—',
                 'Mover para a Lixeira', '—',
                 'Obter Informações', 'Renomear', 'Comprimir “relatório.txt”', 'Duplicar', 'Criar Atalho',
-                'Visualização Rápida', '—', 'Copiar', 'Compartilhar…', '—', ETQ, 'Etiquetas…', '—',
+                'Visualização Rápida', '—', 'Copiar', COMP, '—', ETQ, 'Etiquetas…', '—',
                 ['Ações Rápidas', ['Personalizar…']], ['Serviços', ['Mostrar no Dolphin']]]
 
 
@@ -821,7 +824,7 @@ def _():
     j.selecionar([AREA + '/notas.txt', AREA + '/relatório.txt'])
     m = menu_em(j, AREA + '/notas.txt')
     assert T(m) == ['Abrir', '—', 'Mover para a Lixeira', '—', 'Obter Informações', 'Renomear…', 'Comprimir 2 Itens',
-                    'Duplicar', 'Criar Atalho', 'Visualização Rápida de 2 Itens', '—', 'Copiar 2 Itens', 'Compartilhar…',
+                    'Duplicar', 'Criar Atalho', 'Visualização Rápida de 2 Itens', '—', 'Copiar 2 Itens', COMP,
                     '—', 'Nova Pasta com Seleção (2 Itens)', '—', ETQ, 'Etiquetas…'], T(m)
     achar(m, 'Comprimir 2 Itens').trigger()
     assert ate(lambda: existe('Arquivo.zip'), 10), sorted(os.listdir(AREA))
@@ -946,15 +949,25 @@ def _():
     j.lista.grab()  # desenha as bolinhas sem erro
 
 
-@caso('Compartilhar… por e-mail (arquivos); desativado para pastas')
+@caso('Compartilhar ▸ AirDrop/Aparelhos por Perto (arquivos e pastas, Tossbox) e e-mail (só arquivos)')
 def _():
     j = janela(1)
-    a = achar(menu_em(j, AREA + '/notas.txt'), 'Compartilhar…')
+    tossbox = bool(shutil.which('macbook-compartilhar'))
+    m = menu_em(j, AREA + '/notas.txt')
+    a = achar(m, 'Compartilhar', PERTO)
+    assert a and a.isEnabled() == tossbox, (T(m, True), tossbox)
+    chamadas.clear()
+    a.trigger()
+    if tossbox:
+        assert ('macbook-compartilhar', AREA + '/notas.txt') in chamadas, chamadas
+    a = achar(menu_em(j, AREA + '/notas.txt'), 'Compartilhar', MAIL)
     assert a.isEnabled() == bool(shutil.which('xdg-email'))
     a.trigger()
     if shutil.which('xdg-email'):
         assert ('xdg-email', '--attach', AREA + '/notas.txt') in chamadas, chamadas
-    assert not achar(menu_em(j, AREA + '/Fotos'), 'Compartilhar…').isEnabled()
+    m = menu_em(j, AREA + '/Fotos')
+    assert not achar(m, 'Compartilhar', MAIL).isEnabled(), 'pasta por e-mail'
+    assert achar(m, 'Compartilhar', PERTO).isEnabled() == tossbox, 'pasta pelo Tossbox'
 
 
 @caso('Ações Rápidas de imagem: Girar para a Esquerda e Criar PDF')
@@ -1009,7 +1022,9 @@ def _():
     caminho = dict((t, c) for t, c, _ in arq.ESPECIAIS)[fav]
     m = menu_lateral(j, fav)
     assert T(m, True) == ['Abrir em Nova Aba', '—', 'Mostrar na Pasta Recipiente', 'Obter Informações', '—',
-                          'Remover da Barra Lateral', '—', 'Compartilhar… (x)'], T(m, True)
+                          'Remover da Barra Lateral', '—',
+                          ['Compartilhar', [PERTO + ('' if shutil.which('macbook-compartilhar') else ' (x)'),
+                                            MAIL + ' (x)']]], T(m, True)
     achar(m, 'Mostrar na Pasta Recipiente').trigger()
     assert j.raiz == os.path.dirname(caminho), j.raiz
     achar(m, 'Remover da Barra Lateral').trigger()
